@@ -1,3 +1,4 @@
+import { useSource } from "./source";
 import { useEffect, useMemo, useState } from "react";
 import { TEMPLATE_BY_ID } from "../shared/strategies";
 import { BY_CODE } from "../shared/market";
@@ -74,6 +75,11 @@ function NewSession({ list, onClose }: { list: SessionSummary[]; onClose: () => 
   const [deposit, setDeposit] = useState(() => Math.round(fromUSD(46.6)));
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
+  // Where the robots trade: RaisTrade's simulated market, or an agent's moomoo PAPER account (real bars).
+  const src = useSource();
+  const [agents, setAgents] = useState<{ id: number; name: string; online: boolean }[]>([]);
+  const [target, setTarget] = useState<number | "">(src.kind === "agent" ? src.id : "");
+  useEffect(() => { api("/api/agents").then((r) => setAgents(r.data)).catch(() => {}); }, []);
   useEffect(() => {
     if (!refId) { setRules([]); setPick(new Set()); return; }
     api(`/api/sessions/${refId}`).then((r) => { setRules(r.data.rules); setPick(new Set(r.data.rules.filter((x: Rule) => x.pnl > 0).map((x: Rule) => x.id))); }).catch(() => {});
@@ -81,7 +87,7 @@ function NewSession({ list, onClose }: { list: SessionSummary[]; onClose: () => 
   const create = async () => {
     setBusy(true);
     try {
-      const r = await api("/api/sessions", { body: { name, ref_id: refId || null, copy_rule_ids: [...pick], deposit_usd: fresh ? toUSD(deposit) : null, notes } });
+      const r = await api("/api/sessions", { body: { name, ref_id: refId || null, copy_rule_ids: [...pick], deposit_usd: fresh && !target ? toUSD(deposit) : null, notes, agent_id: target || null } });
       toast.ok(`${name} started${r.data.copied ? ` with ${r.data.copied} robots` : ""}`);
       window.dispatchEvent(new Event("rt:session"));
       onClose();
@@ -102,6 +108,14 @@ function NewSession({ list, onClose }: { list: SessionSummary[]; onClose: () => 
                   {list.map((s) => <option key={s.id} value={s.id}>#{s.id} {s.name} · {signed(s.pnl)} · {pctS(s.win_rate)} wins</option>)}
                 </select></div>
             </div>
+            <div className="step-title">Trade on</div>
+            <select className="form-select form-select-sm mb-1" value={target} onChange={(e) => setTarget(e.target.value ? Number(e.target.value) : "")}>
+              <option value="">🕹 RaisTrade simulated market (practice money)</option>
+              {agents.map((a) => <option key={a.id} value={a.id}>🖥 {a.name} — moomoo PAPER account (real prices){a.online ? "" : " · offline"}</option>)}
+            </select>
+            {target ? <div className="fee-check good mb-3">Robots decide on <b>real moomoo prices</b> sent by your agent and place orders on its <b>moomoo paper</b> account (US stocks only, within the agent's paper limits). They trade only while the US market is open. Money = the paper account's cash, so no deposit is needed.</div>
+              : <div className="small text-secondary mb-3">Practice money in RaisTrade only — nothing reaches moomoo.</div>}
+            {!target && <>
             <div className="step-title">Money</div>
             <div className="d-flex flex-wrap gap-3 align-items-center mb-3 small">
               <label className="d-flex align-items-center gap-2"><input type="radio" className="form-check-input m-0" checked={fresh} onChange={() => setFresh(true)} /> Fresh deposit
@@ -109,6 +123,7 @@ function NewSession({ list, onClose }: { list: SessionSummary[]; onClose: () => 
               <label className="d-flex align-items-center gap-2"><input type="radio" className="form-check-input m-0" checked={!fresh} onChange={() => setFresh(false)} /> Carry over current balance</label>
             </div>
             {fresh && <div className="fee-check mid mb-3">A fresh deposit resets both accounts to {symbol()}{deposit.toLocaleString()} and clears open stock positions from the books. The previous session's history is kept.</div>}
+            </>}
             {ref && <>
               <div className="d-flex align-items-center gap-2 mb-1">
                 <div className="step-title mb-0">Copy robots from #{ref.id} {ref.name}</div>

@@ -2,6 +2,7 @@ import { BY_CODE, KTYPES, klines, priceAt, round } from "../shared/market";
 import { FEE_SCHEDULE, feeTotal, quoteFees } from "../shared/fees";
 import { quoteAt } from "../shared/costs";
 import { riskGate, type Gate } from "./risk";
+import { runAgentRule } from "./agentEngine";
 import { AGGRESSIVE_EXPOSURE, MAX_BOT_EXPOSURE, MAX_MARTINGALE_SHARE, MAX_LOSS_STREAK, TEMPLATE_BY_ID, nextStake, type MoneyMgmt } from "../shared/strategies";
 
 // Matching + auto-trade engine. Everything is lazy and idempotent: it runs on every API read and
@@ -17,7 +18,7 @@ export interface RuleRow {
   id: number; name: string; template: string; mode: "STOCK" | "BINARY"; code: string; ktype: string; params: string;
   amount: number; expiry: number | null; money_mgmt: MoneyMgmt; stop_loss_pct: number | null; take_profit_pct: number | null;
   status: string; wins: number; losses: number; pos_qty: number; entry_price: number | null; ref_price: number | null;
-  cur_stake: number | null; last_bar: number; loss_streak: number; pnl: number; session_id: number | null; sess_aggressive?: number;
+  cur_stake: number | null; last_bar: number; loss_streak: number; pnl: number; session_id: number | null; sess_aggressive?: number; sess_agent_id?: number | null;
 }
 
 /** Session of a rule's activity, or the active session for manual activity. */
@@ -110,7 +111,7 @@ export async function openBinary(db: D1Database, code: string, direction: "CALL"
 }
 
 /** Counts a settled trial towards the rule and applies the auto-stop policy. */
-async function recordOutcome(db: D1Database, ruleId: number, outcome: "WON" | "LOST" | "TIE", pnl: number) {
+export async function recordOutcome(db: D1Database, ruleId: number, outcome: "WON" | "LOST" | "TIE", pnl: number) {
   const col = outcome === "WON" ? "wins" : outcome === "LOST" ? "losses" : "ties";
   const r = await db
     .prepare(`UPDATE rules SET ${col} = ${col} + 1, pnl = pnl + ?, loss_streak = ${outcome === "LOST" ? "loss_streak + 1" : outcome === "WON" ? "0" : "loss_streak"}, updated_at = ? WHERE id = ? RETURNING *`)
@@ -239,7 +240,8 @@ async function runRule(db: D1Database, r: RuleRow, now: number, gate: Gate) {
 
 /** Fills resting limit orders, settles expired binaries, then runs every active rule. */
 export async function settle(db: D1Database, now = Date.now()) {
-  const pending = await db.prepare("SELECT * FROM orders WHERE status = 'SUBMITTED'").all<OrderRow>();
+  // Simulated resting orders only — moomoo orders (agent_id set) are filled by moomoo, not here.
+  const pending = await db.prepare("SELECT * FROM orders WHERE status = 'SUBMITTED' AND agent_id IS NULL").all<OrderRow>();
   for (const o of pending.results) {
     const q = quoteAt(o.code, now);
     if ((o.trd_side === "BUY" && q.ask <= o.price!) || (o.trd_side === "SELL" && q.bid >= o.price!)) await fill(db, o, o.price!, now);
@@ -265,10 +267,11 @@ export async function settle(db: D1Database, now = Date.now()) {
   }
 
   // Only rules of an ACTIVE session open new trades; open trades of stopped sessions still settle above.
-  const rules = await db.prepare("SELECT r.*, s.aggressive AS sess_aggressive FROM rules r JOIN sessions s ON s.id = r.session_id WHERE r.status='ACTIVE' AND s.status='ACTIVE'").all<RuleRow>();
+  const rules = await db.prepare("SELECT r.*, s.aggressive AS sess_aggressive, s.agent_id AS sess_agent_id FROM rules r JOIN sessions s ON s.id = r.session_id WHERE r.status='ACTIVE' AND s.status='ACTIVE'").all<RuleRow>();
   const gate = rules.results.length ? await riskGate(db, now) : { blockedBy: () => null, halts: [] };
   for (const r of rules.results) {
-    try { await runRule(db, r, now, gate); }
+    // Sessions bound to an agent trade moomoo paper on real bars; everything else trades the simulated market.
+    try { if (r.sess_agent_id) await runAgentRule(db, r, r.sess_agent_id, now); else await runRule(db, r, now, gate); }
     catch (e) { await audit(db, "system", "ERROR", String((e as Error).message ?? e), r.id); }
   }
 }

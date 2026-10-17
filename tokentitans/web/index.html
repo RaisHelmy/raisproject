@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Token Titans</title>
+<style>
+:root{--bg:#0a0e13;--card:#111821;--card2:#0d131b;--line:#1f2b38;--fg:#e6edf3;--mut:#8593a3;--g:#76b900;--up:#26a69a;--dn:#ef5350;--warn:#f0a020;--acc:#4ea1ff}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+button,input,select,textarea{font:inherit;color:var(--fg)}
+header{display:flex;gap:10px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap;background:var(--card2)}
+h1{font-size:17px;margin:0 8px 0 0;letter-spacing:.02em}h1 b{color:var(--g)}
+.pill{padding:2px 9px;border-radius:99px;font-size:11.5px;border:1px solid var(--line);color:var(--mut);white-space:nowrap}
+.pill.on{color:var(--g);border-color:#3d5e00}.pill.off{color:var(--warn);border-color:#5a3d0a}.pill.paper{color:#ffb4b4;border-color:#5a1f1f}
+.grow{flex:1}
+.layout{display:grid;grid-template-columns:270px minmax(0,1fr) 370px;gap:10px;padding:10px 14px}
+@media(max-width:1250px){.layout{grid-template-columns:240px minmax(0,1fr)}.chatcol{grid-column:1/-1}}
+@media(max-width:800px){.layout{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;min-width:0}
+.card h2{font-size:11.5px;margin:0 0 8px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em;font-weight:600;display:flex;align-items:center;gap:6px}
+.col{display:flex;flex-direction:column;gap:10px;min-width:0}
+table{width:100%;border-collapse:collapse}td,th{padding:4px 5px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+td:first-child,th:first-child{text-align:left}th{color:var(--mut);font-weight:500;font-size:11.5px;position:sticky;top:0;background:var(--card)}
+tr.click{cursor:pointer}tr.click:hover{background:#16212d}tr.sel{background:#182636}
+.up{color:var(--up)}.dn{color:var(--dn)}.mut{color:var(--mut)}.sm{font-size:11.5px}.g{color:var(--g)}
+button{background:#1a2532;border:1px solid var(--line);border-radius:6px;padding:5px 11px;cursor:pointer}
+button:hover:not(:disabled){border-color:#3a4c60}button:disabled{opacity:.45;cursor:not-allowed}
+button.buy{background:#123d37;border-color:#1c5c53}button.sell{background:#4a1a1a;border-color:#6b2626}
+button.on{border-color:var(--g);color:var(--g)}
+button.big{background:var(--g);color:#071000;font-weight:700;font-size:15px;padding:11px 18px;border:0}
+input,select,textarea{background:var(--card2);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
+input:focus,select:focus,textarea:focus{outline:1px solid #3a4c60}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.scroll{overflow:auto}
+#search{width:100%}
+.dropdown{position:absolute;z-index:20;background:var(--card);border:1px solid var(--line);border-radius:8px;max-height:340px;overflow:auto;width:100%;margin-top:3px;box-shadow:0 8px 30px #0008}
+.dropdown div{padding:6px 9px;cursor:pointer;display:flex;gap:8px}.dropdown div:hover{background:#16212d}
+.chartbox{position:relative;height:440px}
+canvas{display:block;width:100%;height:100%}
+#tip{position:absolute;top:6px;left:8px;font-size:11.5px;color:var(--mut);pointer-events:none;font-variant-numeric:tabular-nums}
+.price{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:-2px -10px 10px;padding:0 10px;flex-wrap:wrap}
+.tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:8px 10px;color:var(--mut)}
+.tabs button.on{color:var(--fg);border-bottom-color:var(--g)}
+.pane{display:none}.pane.on{display:block}
+.stats{display:flex;gap:18px;flex-wrap:wrap}.stats div{min-width:70px}.stats b{display:block;font-size:17px;font-variant-numeric:tabular-nums}
+.sug{border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin:8px 0;cursor:pointer;background:var(--card2)}.sug:hover{border-color:var(--g)}
+.sug.picked{border-color:var(--g);box-shadow:0 0 0 1px var(--g) inset}
+.steps{display:flex;gap:6px;margin:10px 0;flex-wrap:wrap}.steps span{font-size:11.5px;padding:3px 9px;border-radius:5px;background:#1a2532;color:var(--mut)}.steps span.done{background:#2b4500;color:#c9f27a}.steps span.cur{outline:1px solid var(--g);color:var(--fg)}
+.log{font:11.5px/1.5 ui-monospace,Menlo,Consolas,monospace;color:var(--mut);max-height:130px;overflow:auto;background:var(--card2);border-radius:6px;padding:6px 8px;white-space:pre-wrap}
+pre{white-space:pre-wrap;background:var(--card2);padding:10px;border-radius:6px;margin:0;font:12.5px/1.55 system-ui,sans-serif}
+.chat{display:flex;flex-direction:column;height:calc(100vh - 80px);min-height:520px;position:sticky;top:10px}
+.msgs{flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:2px}
+.msg{padding:8px 10px;border-radius:9px;max-width:92%;white-space:pre-wrap;word-wrap:break-word}
+.msg.user{align-self:flex-end;background:#1d3a5c}.msg.bot{align-self:flex-start;background:#18222e}
+.tool{font:11px ui-monospace,monospace;color:var(--mut);background:var(--card2);border:1px dashed var(--line);border-radius:6px;padding:4px 7px;align-self:flex-start;max-width:92%;cursor:pointer;overflow:hidden}
+.tool.open{white-space:pre-wrap}.tool:not(.open){white-space:nowrap;text-overflow:ellipsis}
+.chips{display:flex;gap:5px;flex-wrap:wrap;margin:8px 0}.chips button{font-size:11.5px;padding:4px 9px;border-radius:99px}
+.ai-off{display:none;font-size:12px;color:var(--warn);border:1px solid #5a3d0a;background:#2a1d06;border-radius:7px;padding:7px 9px;margin-bottom:8px}
+body.noai .ai-off{display:block}
+.kbd{font:11px ui-monospace,monospace;background:var(--card2);border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+.expr{font:12px ui-monospace,monospace;background:var(--card2);padding:3px 6px;border-radius:4px;display:inline-block;margin:2px 0;word-break:break-all}
+.minichart{height:120px}
+.wl-x{opacity:0;cursor:pointer;color:var(--mut)}tr:hover .wl-x{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <h1>Token <b>Titans</b></h1>
+  <span class="pill" id="mkt">market…</span>
+  <span class="pill" id="llm">AI…</span>
+  <span class="pill paper">PAPER · simulated moomoo · no real orders</span>
+  <span class="grow"></span>
+  <span class="mut sm" id="counts"></span>
+</header>
+
+<div class="layout">
+  <!-- left -->
+  <div class="col">
+    <div class="card" style="position:relative">
+      <input id="search" placeholder="Search 3,000+ symbols (NVDA, maybank, 1155…)" autocomplete="off">
+      <div class="dropdown" id="dd" hidden></div>
+    </div>
+    <div class="card">
+      <h2>Watchlist</h2>
+      <div class="scroll" style="max-height:330px"><table><tbody id="wl"></tbody></table></div>
+    </div>
+    <div class="card">
+      <h2>Paper account</h2>
+      <div class="stats"><div>Equity<b id="eq">–</b></div><div>P&amp;L<b id="pnl">–</b></div></div>
+      <div class="sm mut" style="margin-top:4px">Cash <span id="cash">–</span> · <span id="npos">0</span> positions</div>
+    </div>
+  </div>
+
+  <!-- center -->
+  <div class="col">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div class="row" style="gap:12px">
+          <div><div style="font-weight:700;font-size:15px" id="sym">–</div><div class="mut sm" id="symname"></div></div>
+          <div class="price" id="px">–</div><div id="chg"></div>
+          <span class="pill" id="src"></span>
+        </div>
+        <div class="row" id="tfs">
+          <button data-tf="5m" class="on">5m</button><button data-tf="60m">1h</button><button data-tf="1d">1D</button>
+          <button id="btnSma" class="on" title="SMA 20/50 overlay">MA</button>
+        </div>
+      </div>
+      <div class="chartbox" style="margin-top:8px"><canvas id="cv"></canvas><div id="tip"></div></div>
+      <div class="row" style="margin-top:8px">
+        Qty <input id="qty" type="number" value="10" min="1" style="width:80px">
+        <button class="buy" onclick="order('BUY')">Buy</button><button class="sell" onclick="order('SELL')">Sell</button>
+        <span class="mut sm" id="omsg"></span><span class="grow"></span>
+        <button onclick="addWL(cur)">☆ Watch</button>
+        <button onclick="bestFor(cur)">🔬 Best strategies for this symbol</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="tabs" id="tabs">
+        <button data-p="ai" class="on">⚡ One-click AI trading</button>
+        <button data-p="lib">📚 Strategy library</button>
+        <button data-p="skills">✦ AI skills</button>
+        <button data-p="scan">🔍 Scanner</button>
+        <button data-p="port">💼 Portfolio</button>
+      </div>
+
+      <div class="pane on" id="p-ai">
+        <div class="ai-off">No AI model detected — one-click AI trading, chat and skill generation need the DGX Spark vLLM endpoint. Everything else works.</div>
+        <div class="row">
+          <select id="aiMkt"><option value="ALL">All markets</option><option value="US">US</option><option value="MY">Bursa Malaysia</option><option value="OTHER">FX / crypto / commodities</option></select>
+          <button class="big aibtn" id="go" onclick="aiRun()">⚡ Run AI: scan → backtest → Qwen suggests</button>
+        </div>
+        <div class="steps" id="steps"><span>1 Scan market</span><span>2 Backtest library</span><span>3 Qwen on DGX</span><span>4 You pick</span><span>5 Paper execute</span><span>6 AI summary</span></div>
+        <div class="log" id="aiLog" hidden></div>
+        <div id="aiOut"></div>
+      </div>
+
+      <div class="pane" id="p-lib">
+        <div class="row">
+          <select id="lTpl" style="max-width:260px"><option value="">All templates</option></select>
+          <select id="lGoal"><option value="">Any horizon</option></select>
+          <select id="lMode"><option value="">Stock + binary</option><option value="STOCK">Stock</option><option value="BINARY">Binary</option></select>
+          <span class="mut sm" id="lTotal"></span><span class="grow"></span>
+          <button onclick="libPage(-1)">‹</button><span class="sm" id="lPg"></span><button onclick="libPage(1)">›</button>
+        </div>
+        <div class="mut sm" id="lDesc" style="margin:6px 0"></div>
+        <div class="scroll" style="max-height:300px"><table><thead><tr><th>Rule</th><th>Style</th><th>Params</th><th></th></tr></thead><tbody id="lRows"></tbody></table></div>
+        <div id="btOut" style="margin-top:10px"></div>
+      </div>
+
+      <div class="pane" id="p-skills">
+        <div class="ai-off">No AI model detected — skill generation is disabled. Existing skills still backtest and trade.</div>
+        <div class="row">
+          <input id="idea" style="flex:1;min-width:240px" placeholder="Describe a strategy idea, e.g. 'buy volume breakouts after a tight squeeze, exit on ATR trailing'">
+          <button class="aibtn" onclick="genSkill()" id="genBtn">✦ Generate skill with Qwen</button>
+        </div>
+        <div class="chips" id="ideaChips"></div>
+        <div id="skillMsg" class="sm"></div>
+        <div id="skills"></div>
+      </div>
+
+      <div class="pane" id="p-scan">
+        <div class="row">
+          <select id="scMkt"><option value="ALL">All markets</option><option value="US">US</option><option value="MY">Bursa Malaysia</option><option value="OTHER">FX / crypto / commodities</option></select>
+          <button onclick="scan()">Scan now</button><span class="mut sm" id="scInfo"></span>
+        </div>
+        <div class="scroll" style="max-height:360px;margin-top:8px"><table><thead><tr><th>Symbol</th><th>Price</th><th>1D</th><th>20D</th><th>RSI</th><th>Trend</th><th>Vol</th><th>Score</th></tr></thead><tbody id="scRows"></tbody></table></div>
+      </div>
+
+      <div class="pane" id="p-port">
+        <div class="row"><span class="grow"></span><button onclick="if(confirm('Reset paper account to starting cash?'))api('/api/reset',{}).then(refreshState)">Reset account</button></div>
+        <h2>Positions</h2>
+        <table><thead><tr><th>Symbol</th><th>Qty</th><th>Avg</th><th>Last</th><th>P&amp;L $</th><th>%</th><th></th></tr></thead><tbody id="pos"></tbody></table>
+        <h2 style="margin-top:12px">Fills</h2>
+        <div class="scroll" style="max-height:260px"><table><thead><tr><th>Time</th><th>Side</th><th>Symbol</th><th>Qty</th><th>Price</th><th>Fees</th><th>By</th></tr></thead><tbody id="fills"></tbody></table></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- right: chat -->
+  <div class="col chatcol">
+    <div class="card chat">
+      <h2>🤖 Chat with Qwen <span class="mut" style="text-transform:none;letter-spacing:0" id="chatModel"></span><span class="grow"></span><button class="sm" onclick="chatClear()">Clear</button></h2>
+      <div class="ai-off">No AI model detected — chat is disabled.</div>
+      <div class="msgs" id="msgs"><div class="msg bot">Hi! I can look up prices, scan markets, backtest strategies from the 970k-rule library and place <b>paper</b> trades. Try a question below.</div></div>
+      <div class="chips" id="chips"></div>
+      <form class="row" onsubmit="chatSend();return false" style="flex-wrap:nowrap">
+        <input id="chatIn" style="flex:1" placeholder="Ask or tell me to trade…" autocomplete="off">
+        <button class="aibtn" id="chatBtn">Send</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=(n,d)=>{if(n==null||isNaN(n))return'–';const a=Math.abs(n);d=d??(a>=1000?2:a>=1?2:a>=0.01?4:6);return Number(n).toLocaleString(undefined,{minimumFractionDigits:d,maximumFractionDigits:d})};
+const pct=n=>`<span class="${n>=0?'up':'dn'}">${n>0?'+':''}${fmt(n,2)}%</span>`;
+const cls=n=>n>=0?'up':'dn';
+const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
+async function api(u,body){const r=await fetch(u,body===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({error:'bad response'}));if(!r.ok)throw new Error(j.error||r.statusText);return j}
+
+let cur=store.get('cur','US.NVDA'),tf='5m',showMA=true,AI=false,state=null;
+let wl=store.get('wl',['US.NVDA','US.AAPL','US.TSLA','US.MSFT','US.AMZN','US.META','US.AMD','MY.MAYBANK','IDX.SPX','CC.BTCUSD','CM.XAUUSD','FX.USDMYR']);
+
+/* ---------- state ---------- */
+async function refreshState(){
+  try{
+    state=await api('/api/state');
+    const m=state.market;$('mkt').textContent='market: '+m;$('mkt').className='pill '+(m==='live'?'on':'off');
+    AI=state.llm.online;document.body.classList.toggle('noai',!AI);
+    $('llm').textContent=AI?'AI: '+state.llm.model+' · DGX Spark':'AI: no model detected';$('llm').className='pill '+(AI?'on':'off');
+    $('llm').title=AI?state.llm.url:(state.llm.url+' — '+(state.llm.error||'offline'));
+    $('chatModel').textContent=AI?state.llm.model:'';
+    document.querySelectorAll('.aibtn').forEach(b=>{if(!b.dataset.busy)b.disabled=!AI});
+    const c=state.counts;$('counts').textContent=`${c.available.toLocaleString()} symbols · ${c.catalog.toLocaleString()} rules · ${c.templates} templates · ${c.skills} AI skills`;
+    const a=state.account;$('eq').textContent='$'+fmt(a.equity,2);$('pnl').innerHTML=`<span class="${cls(a.pnl)}">${a.pnl>=0?'+':''}${fmt(a.pnl,2)}</span>`;
+    $('cash').textContent='$'+fmt(a.cash,2);$('npos').textContent=(a.positions||[]).length;
+    $('pos').innerHTML=(a.positions||[]).map(p=>`<tr class="click" onclick="pick('${p.code}')"><td>${p.code}</td><td>${p.qty}</td><td>${fmt(p.avg)}</td><td>${fmt(p.price)}</td><td class="${cls(p.pnl)}">${fmt(p.pnl,2)}</td><td>${pct(p.pnlPct)}</td><td><button class="sell sm" onclick="event.stopPropagation();closePos('${p.code}',${p.qty})">Close</button></td></tr>`).join('')||'<tr><td colspan=7 class=mut>No positions</td></tr>';
+    $('fills').innerHTML=(a.fills||[]).map(f=>`<tr><td class=mut>${f.time}</td><td class="${f.side==='BUY'?'up':'dn'}">${f.side}</td><td>${f.code}</td><td>${f.qty}</td><td>${fmt(f.price)}</td><td>${fmt(f.fees,2)}</td><td>${f.by}</td></tr>`).join('')||'<tr><td colspan=7 class=mut>No fills yet</td></tr>';
+  }catch(e){}
+}
+async function closePos(code,qty){try{await api('/api/order',{code,side:'SELL',qty});refreshState()}catch(e){alert(e.message)}}
+
+/* ---------- watchlist & search ---------- */
+async function refreshWL(){
+  try{
+    const q=await api('/api/quotes?codes='+wl.join(','));
+    $('wl').innerHTML=q.map(x=>`<tr class="click ${x.code===cur?'sel':''}" onclick="pick('${x.code}')"><td><b>${x.code.split('.').slice(1).join('.')}</b><div class="mut sm" style="max-width:120px;overflow:hidden;text-overflow:ellipsis">${esc(x.name)}</div></td><td>${fmt(x.price)}<div class=sm>${pct(x.change)}</div></td><td class="wl-x" onclick="event.stopPropagation();rmWL('${x.code}')">✕</td></tr>`).join('');
+  }catch(e){}
+}
+function addWL(c){if(!wl.includes(c)){wl.unshift(c);store.set('wl',wl);refreshWL()}}
+function rmWL(c){wl=wl.filter(x=>x!==c);store.set('wl',wl);refreshWL()}
+let sTimer;
+$('search').oninput=e=>{clearTimeout(sTimer);const q=e.target.value.trim();if(!q){$('dd').hidden=true;return}
+  sTimer=setTimeout(async()=>{const r=await api('/api/search?q='+encodeURIComponent(q));$('dd').hidden=!r.length;
+  $('dd').innerHTML=r.map(i=>`<div onmousedown="pick('${i.code}');$('search').value='';$('dd').hidden=true"><b style="min-width:92px">${i.code}</b><span class=mut>${esc(i.name)}</span></div>`).join('')},150)};
+$('search').onblur=()=>setTimeout(()=>$('dd').hidden=true,150);
+$('search').onkeydown=e=>{if(e.key==='Enter'){const f=$('dd').querySelector('div');f&&f.onmousedown()}};
+
+/* ---------- chart ---------- */
+const cv=$('cv'),cx=cv.getContext('2d');
+let candles=[],view={n:120,off:0},hover=-1,markers=[],drag=null;
+function pick(c){cur=c;store.set('cur',c);markers=[];view.off=0;loadChart(true);refreshWL()}
+document.querySelectorAll('#tfs [data-tf]').forEach(b=>b.onclick=()=>{tf=b.dataset.tf;document.querySelectorAll('#tfs [data-tf]').forEach(x=>x.classList.toggle('on',x===b));view.off=0;loadChart(true)});
+$('btnSma').onclick=()=>{showMA=!showMA;$('btnSma').classList.toggle('on',showMA);draw()};
+async function loadChart(reset){
+  try{
+    const d=await api(`/api/candles?code=${encodeURIComponent(cur)}&tf=${tf}&n=1500`);
+    if(d.code!==cur)return;
+    candles=d.candles;
+    const q=d.quote,i=instName(cur);
+    $('sym').textContent=cur;$('symname').textContent=q.name||'';
+    $('px').textContent=fmt(candles.at(-1)?.[4]);$('chg').innerHTML=pct(q.change);
+    $('src').textContent=d.source==='live'?'● live':'◌ simulated from real history';$('src').className='pill '+(d.source==='live'?'on':'off');
+    draw();
+  }catch(e){$('sym').textContent=cur;$('symname').textContent=e.message;candles=[];draw()}
+}
+function instName(){return''}
+function sma(v,p){const o=[];let s=0;for(let i=0;i<v.length;i++){s+=v[i];if(i>=p)s-=v[i-p];o.push(i>=p-1?s/p:NaN)}return o}
+function draw(){
+  const dpr=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*dpr;cv.height=H*dpr;cx.setTransform(dpr,0,0,dpr,0,0);
+  cx.clearRect(0,0,W,H);if(!candles.length)return;
+  const padR=64,padB=22,volH=H*0.18,plotH=H-padB-volH-6,plotW=W-padR;
+  const n=Math.max(20,Math.min(view.n,candles.length)),end=Math.max(n,candles.length-view.off),st=Math.max(0,end-n),vis=candles.slice(st,end);
+  let hi=-Infinity,lo=Infinity,vmax=0;for(const c of vis){hi=Math.max(hi,c[2]);lo=Math.min(lo,c[3]);vmax=Math.max(vmax,c[5])}
+  const pad=(hi-lo)*0.06||hi*0.01;hi+=pad;lo-=pad;
+  const bw=plotW/n,y=p=>8+(hi-p)/(hi-lo)*(plotH-8),x=i=>(i-st)*bw+bw/2;
+  // grid + price axis
+  cx.strokeStyle='#1a2532';cx.fillStyle='#8593a3';cx.font='11px system-ui';cx.lineWidth=1;
+  for(let k=0;k<=5;k++){const p=lo+(hi-lo)*k/5,yy=y(p);cx.beginPath();cx.moveTo(0,yy);cx.lineTo(plotW,yy);cx.stroke();cx.fillText(fmt(p),plotW+6,yy+4)}
+  // time axis
+  const step=Math.max(1,Math.round(n/7));
+  for(let i=st;i<end;i+=step){const t=new Date(candles[i][0]),xx=x(i);cx.beginPath();cx.moveTo(xx,0);cx.lineTo(xx,plotH+volH);cx.stroke();
+    cx.fillText(tf==='1d'?t.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'2-digit'}):t.toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}),xx-30,H-6)}
+  // volume
+  for(let i=st;i<end;i++){const c=candles[i],h=vmax?c[5]/vmax*volH:0;cx.fillStyle=c[4]>=c[1]?'#26a69a55':'#ef535055';cx.fillRect(x(i)-bw*0.4,plotH+6+volH-h,Math.max(1,bw*0.8),h)}
+  // candles
+  for(let i=st;i<end;i++){const c=candles[i],up=c[4]>=c[1],col=up?'#26a69a':'#ef5350',xx=x(i);
+    cx.strokeStyle=col;cx.beginPath();cx.moveTo(xx,y(c[2]));cx.lineTo(xx,y(c[3]));cx.stroke();
+    const t=y(Math.max(c[1],c[4])),b=y(Math.min(c[1],c[4]));cx.fillStyle=col;cx.fillRect(xx-bw*0.38,t,Math.max(1,bw*0.76),Math.max(1,b-t))}
+  // MAs
+  if(showMA){const cl=candles.map(c=>c[4]);for(const [p,col] of [[20,'#f0a020'],[50,'#4ea1ff']]){const m=sma(cl,p);cx.strokeStyle=col;cx.lineWidth=1.3;cx.beginPath();let s=false;for(let i=st;i<end;i++){if(isNaN(m[i]))continue;s?cx.lineTo(x(i),y(m[i])):cx.moveTo(x(i),y(m[i]));s=true}cx.stroke()}cx.lineWidth=1}
+  // backtest markers
+  for(const mk of markers){const i=idxAt(mk[0]);if(i<st||i>=end)continue;const c=candles[i],buy=mk[2]>0;cx.fillStyle=buy?'#76b900':'#ef5350';cx.beginPath();
+    if(buy){const yy=y(c[3])+12;cx.moveTo(x(i),yy-8);cx.lineTo(x(i)-5,yy);cx.lineTo(x(i)+5,yy)}else{const yy=y(c[2])-12;cx.moveTo(x(i),yy+8);cx.lineTo(x(i)-5,yy);cx.lineTo(x(i)+5,yy)}cx.fill()}
+  // last price line
+  const lp=candles.at(-1)[4],ly=y(lp);cx.setLineDash([3,3]);cx.strokeStyle='#76b900';cx.beginPath();cx.moveTo(0,ly);cx.lineTo(plotW,ly);cx.stroke();cx.setLineDash([]);
+  cx.fillStyle='#76b900';cx.fillRect(plotW,ly-9,padR,18);cx.fillStyle='#071000';cx.fillText(fmt(lp),plotW+5,ly+4);
+  // crosshair
+  if(hover>=st&&hover<end){const c=candles[hover];cx.strokeStyle='#ffffff30';cx.beginPath();cx.moveTo(x(hover),0);cx.lineTo(x(hover),plotH+volH);cx.stroke();
+    $('tip').innerHTML=`${new Date(c[0]).toLocaleString()} &nbsp; O <b>${fmt(c[1])}</b> H <b>${fmt(c[2])}</b> L <b>${fmt(c[3])}</b> C <b class="${c[4]>=c[1]?'up':'dn'}">${fmt(c[4])}</b> V ${Math.round(c[5]).toLocaleString()}`}
+  else $('tip').innerHTML=showMA?'<span style="color:#f0a020">SMA20</span> · <span style="color:#4ea1ff">SMA50</span> · scroll to zoom, drag to pan':'';
+  draw.geom={st,end,bw};
+}
+function idxAt(t){let lo=0,hi=candles.length-1;while(lo<hi){const m=(lo+hi+1)>>1;candles[m][0]<=t?lo=m:hi=m-1}return lo}
+cv.onmousemove=e=>{const g=draw.geom;if(!g)return;const r=cv.getBoundingClientRect();
+  if(drag){const d=Math.round((e.clientX-drag.x)/g.bw);view.off=Math.max(0,Math.min(candles.length-20,drag.off+d));}
+  hover=g.st+Math.floor((e.clientX-r.left)/g.bw);draw()};
+cv.onmouseleave=()=>{hover=-1;drag=null;draw()};
+cv.onmousedown=e=>drag={x:e.clientX,off:view.off};onmouseup=()=>drag=null;
+cv.onwheel=e=>{e.preventDefault();view.n=Math.max(20,Math.min(1500,Math.round(view.n*(e.deltaY>0?1.15:0.87))));draw()};
+addEventListener('resize',draw);
+
+async function order(side){
+  try{const f=await api('/api/order',{code:cur,side,qty:+$('qty').value});$('omsg').innerHTML=`<span class="${side==='BUY'?'up':'dn'}">${side} ${f.qty} @ ${fmt(f.price)}</span> <span class=mut>fees ${fmt(f.fees,2)}</span>`;refreshState()}
+  catch(e){$('omsg').innerHTML=`<span class=dn>${esc(e.message)}</span>`}
+}
+
+/* ---------- tabs ---------- */
+document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));
+  document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('on',p.id==='p-'+b.dataset.p));store.set('tab',b.dataset.p);if(b.dataset.p==='skills')loadSkills();if(b.dataset.p==='lib'&&!libLoaded)libInit()});
+function showTab(p){document.querySelector(`#tabs [data-p="${p}"]`).click()}
+
+/* ---------- one-click AI ---------- */
+let sugs=[];
+function steps(n,curStep){[...$('steps').children].forEach((e,i)=>e.className=i<n?'done':(i===curStep?'cur':''))}
+async function aiRun(){
+  const btn=$('go');btn.disabled=true;btn.dataset.busy=1;steps(0,0);$('aiLog').hidden=false;$('aiLog').textContent='';$('aiOut').innerHTML='';
+  const log=t=>{$('aiLog').textContent+=t+'\n';$('aiLog').scrollTop=1e9};
+  try{
+    const r=await fetch('/api/ai/run',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({market:$('aiMkt').value})});
+    if(!r.ok){const j=await r.json();throw new Error(j.error)}
+    const rd=r.body.getReader(),dec=new TextDecoder();let buf='';
+    for(;;){const {value,done}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});let k;
+      while((k=buf.indexOf('\n'))>=0){const line=buf.slice(0,k);buf=buf.slice(k+1);if(!line.trim())continue;const ev=JSON.parse(line);
+        if(ev.msg)log(ev.msg);if(ev.step)steps(ev.step-1,ev.step-1);
+        if(ev.error){log('ERROR: '+ev.error);$('aiOut').innerHTML=`<p class=dn>${esc(ev.error)}</p>${ev.raw?`<pre>${esc(ev.raw)}</pre>`:''}`}
+        if(ev.scan)renderScan(ev.scan,ev.scanned);
+        if(ev.backtests)renderBT(ev.backtests);
+        if(ev.suggestions){sugs=ev.suggestions;steps(3,3);renderSugs(ev.model)}}}
+  }catch(e){log('ERROR: '+e.message);$('aiOut').insertAdjacentHTML('beforeend',`<p class=dn>${esc(e.message)}</p>`)}
+  delete btn.dataset.busy;btn.disabled=!AI;
+}
+function renderScan(rows,n){$('aiOut').innerHTML=`<h2>Top of ${n.toLocaleString()} scanned</h2><div class=scroll><table><thead><tr><th>Symbol</th><th>Price</th><th>1D</th><th>20D</th><th>RSI</th><th>Trend</th><th>Score</th></tr></thead><tbody>${rows.map(r=>`<tr class=click onclick="pick('${r.code}')"><td><b>${r.code}</b> <span class="mut sm">${esc(r.name).slice(0,28)}</span></td><td>${fmt(r.price)}</td><td>${pct(r.chg1d)}</td><td>${pct(r.mom20)}</td><td>${fmt(r.rsi14,0)}</td><td>${r.trend}</td><td class=g>${fmt(r.score,2)}</td></tr>`).join('')}</tbody></table></div><div id=btBox></div><div id=sugBox></div>`}
+function renderBT(bt){$('btBox').innerHTML=`<h2 style="margin-top:10px">Best library strategies per symbol</h2><div class=scroll><table><thead><tr><th>Symbol</th><th>Strategy</th><th>Style</th><th>Trades</th><th>Win</th><th>Return</th><th>MaxDD</th><th>Now</th></tr></thead><tbody>${bt.flatMap(s=>(s.best_rules||[]).slice(0,2).map((r,i)=>`<tr class=click onclick="pick('${r.code}');runBT('${r.code}','${r.rule}')"><td>${i?'':'<b>'+r.code+'</b>'}</td><td>${esc(r.name)}</td><td class=mut>${esc(r.style)}</td><td>${r.trades}</td><td>${fmt(r.winRate,0)}%</td><td>${pct(r.returnPct)}</td><td class=dn>${fmt(r.maxDD,1)}%</td><td class="${r.signalNow==='BUY'?'up':r.signalNow==='SELL'?'dn':'mut'}">${r.signalNow||'–'}</td></tr>`)).join('')}</tbody></table></div>`}
+function renderSugs(model){$('sugBox').innerHTML=`<h2 style="margin-top:12px">Suggestions by ${esc(model)} — click one to paper-execute</h2>`+sugs.map((s,i)=>`<div class="sug" id="sug${i}" onclick="pickSug(${i})"><div class=row><b class="${s.action==='BUY'?'up':s.action==='SELL'?'dn':''}" style="font-size:15px">${esc(s.action)}</b><b>${esc(s.qty||'')} ${esc(s.symbol)}</b><span class="pill">conf ${Math.round((s.confidence||0)*100)}%</span>${s.stop?`<span class="sm mut">stop <span class=dn>${fmt(s.stop)}</span> · target <span class=up>${fmt(s.target)}</span></span>`:''}</div><div style="margin-top:4px">${esc(s.reason)}</div>${s.rule?`<div class="sm mut" style="margin-top:3px">rule: <span class=kbd>${esc(s.rule)}</span></div>`:''}</div>`).join('')}
+async function pickSug(i){
+  const s=sugs[i];if(document.querySelector('.sug.picked'))return;$('sug'+i).classList.add('picked');steps(4,4);
+  $('sugBox').insertAdjacentHTML('beforeend','<p class=mut id=wait>Executing paper order and asking Qwen for a summary…</p>');
+  try{const d=await api('/api/ai/execute',s);steps(6);$('wait').remove();
+    $('sugBox').insertAdjacentHTML('beforeend',`${d.fill?`<p class=up>✓ Filled ${d.fill.side} ${d.fill.qty} ${d.fill.code} @ ${fmt(d.fill.price)} (fees ${fmt(d.fill.fees,2)})</p>`:d.error?`<p class=dn>Not executed: ${esc(d.error)}</p>`:''}<h2>AI summary</h2><pre>${esc(d.summary)}</pre>`);
+    refreshState();if(s.symbol){pick(s.symbol);if(s.rule)runBT(s.symbol,s.rule)}}
+  catch(e){$('wait').textContent=e.message}
+}
+
+/* ---------- library ---------- */
+let libLoaded=false,tpls=[],libOff=0,LIM=50;
+async function libInit(){libLoaded=true;const d=await api('/api/templates');tpls=d.templates;
+  $('lTpl').innerHTML='<option value="">All 100 templates</option>'+tpls.map(t=>`<option value="${t.id}">${esc(t.icon)} ${esc(t.name)} (${t.rules.toLocaleString()})</option>`).join('');
+  $('lGoal').innerHTML='<option value="">Any horizon</option>'+d.goals.map(g=>`<option value="${g.id}">${esc(g.icon)} ${esc(g.title)}</option>`).join('');
+  ['lTpl','lGoal','lMode'].forEach(id=>$(id).onchange=()=>{libOff=0;libLoad()});libLoad()}
+function libPage(d){libOff=Math.max(0,libOff+d*LIM);libLoad()}
+async function libLoad(){
+  const q=new URLSearchParams({template:$('lTpl').value,goal:$('lGoal').value,mode:$('lMode').value,offset:libOff,limit:LIM});
+  const d=await api('/api/library?'+q);$('lTotal').textContent=d.total.toLocaleString()+' rules';$('lPg').textContent=`${(libOff+1).toLocaleString()}–${Math.min(libOff+LIM,d.total).toLocaleString()}`;
+  const t=tpls.find(t=>t.id===$('lTpl').value);$('lDesc').textContent=t?`${t.category} · ${t.description}`:'The full deployed RaisTrade catalogue: every template × parameter ladder × trading style × money management. Click a rule to backtest it on the current chart symbol.';
+  $('lRows').innerHTML=(d.rows||[]).map(r=>`<tr class=click onclick="runBT(cur,'${r.id}')"><td>${esc(r.name)}${r.isDefault?' <span class="pill sm">default</span>':''}</td><td class=mut>${esc(r.preset)}</td><td class="mut sm">${esc(Object.entries(r.params).map(([k,v])=>k+'='+v).join(' '))}</td><td><button class=sm>Backtest</button></td></tr>`).join('');
+}
+async function runBT(code,rule){
+  const box=document.querySelector('.pane.on #btOut')||$('btOut');
+  try{const d=await api('/api/backtest',{code,rule});const r=d.result;
+    markers=(r.fills||[]).map(f=>[f[0],f[1],f[2]]);
+    if(d.preset){const want={K_DAY:'1d',K_60M:'60m'}[d.preset.ktype]||'5m';if(want!==tf){tf=want;document.querySelectorAll('#tfs [data-tf]').forEach(x=>x.classList.toggle('on',x.dataset.tf===tf))}}
+    await loadChart();
+    const html=`<div class=card style="background:var(--card2)"><div class=row><b>${esc(d.rule.name)}</b><span class=mut>on ${code} · ${esc(d.preset.label)} · ${esc(d.preset.blurb)}</span></div>
+      <div class=stats style="margin-top:8px"><div>Return<b class="${cls(r.returnPct)}">${fmt(r.returnPct,2)}%</b></div><div>P&amp;L<b class="${cls(r.pnl)}">${fmt(r.pnl,2)}</b></div><div>Trades<b>${r.trades}</b></div><div>Win rate<b>${fmt(r.winRate,0)}%</b></div><div>Profit factor<b>${fmt(r.profitFactor,2)}</b></div><div>Max DD<b class=dn>${fmt(r.maxDD,1)}%</b></div><div>Signal now<b class="${r.signalNow==='BUY'?'up':r.signalNow==='SELL'?'dn':'mut'}">${r.signalNow||'–'}</b></div></div>
+      <canvas class=minichart id=eqc></canvas><div class="sm mut">Equity curve after moomoo MY fees + spread. ▲▼ markers are on the main chart.${r.wouldStopAt?` Auto-stop would trigger after trade ${r.wouldStopAt} (4 losses in a row).`:''}</div></div>`;
+    if($('p-lib').classList.contains('on'))$('btOut').innerHTML=html;else{showTab('lib');$('btOut').innerHTML=html}
+    miniCurve($('eqc'),r.equity||[]);
+  }catch(e){$('btOut').innerHTML=`<p class=dn>${esc(e.message)}</p>`}
+}
+function miniCurve(c,eq){const dpr=devicePixelRatio||1,W=c.clientWidth,H=c.clientHeight;c.width=W*dpr;c.height=H*dpr;const g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);if(eq.length<2)return;
+  const v=eq.map(e=>e[1]),mn=Math.min(0,...v),mx=Math.max(0,...v),y=p=>6+(mx-p)/((mx-mn)||1)*(H-12);g.strokeStyle='#33404d';g.beginPath();g.moveTo(0,y(0));g.lineTo(W,y(0));g.stroke();
+  g.strokeStyle=v.at(-1)>=0?'#26a69a':'#ef5350';g.lineWidth=1.5;g.beginPath();v.forEach((p,i)=>{const x=i/(v.length-1)*W;i?g.lineTo(x,y(p)):g.moveTo(x,y(p))});g.stroke()}
+async function bestFor(code){
+  showTab('lib');$('btOut').innerHTML='<p class=mut>Backtesting the ranked library (3,000+ stock rules + AI skills) on '+code+'…</p>';
+  try{const d=await api('/api/best?code='+encodeURIComponent(code));
+    $('btOut').innerHTML=`<h2>Best strategies for ${code} <span class=mut style="text-transform:none">· ${d.tested.toLocaleString()} rules in ${(d.ms/1000).toFixed(1)}s</span></h2><table><thead><tr><th>Strategy</th><th>Style</th><th>Trades</th><th>Win</th><th>Return</th><th>MaxDD</th><th>Now</th></tr></thead><tbody>${d.rows.map(r=>`<tr class=click onclick="runBT('${code}','${r.rule}')"><td>${esc(r.name)}</td><td class=mut>${esc(r.style)}</td><td>${r.trades}</td><td>${fmt(r.winRate,0)}%</td><td>${pct(r.returnPct)}</td><td class=dn>${fmt(r.maxDD,1)}%</td><td class="${r.signalNow==='BUY'?'up':r.signalNow==='SELL'?'dn':'mut'}">${r.signalNow||'–'}</td></tr>`).join('')}</tbody></table>`}
+  catch(e){$('btOut').innerHTML=`<p class=dn>${esc(e.message)}</p>`}
+}
+
+/* ---------- scanner ---------- */
+async function scan(){$('scInfo').textContent='scanning…';try{const d=await api('/api/scan?market='+$('scMkt').value);$('scInfo').textContent=`${d.scanned.toLocaleString()} symbols in ${(d.ms/1000).toFixed(1)}s`;
+  $('scRows').innerHTML=d.rows.map(r=>`<tr class=click onclick="pick('${r.code}')"><td><b>${r.code}</b> <span class="mut sm">${esc(r.name).slice(0,30)}</span></td><td>${fmt(r.price)}</td><td>${pct(r.chg1d)}</td><td>${pct(r.mom20)}</td><td>${fmt(r.rsi14,0)}</td><td>${r.trend}</td><td>${fmt(r.volPct,0)}%</td><td class=g>${fmt(r.score,2)}</td></tr>`).join('')}catch(e){$('scInfo').textContent=e.message}}
+
+/* ---------- skills ---------- */
+const IDEAS=['Volume breakout after a Bollinger squeeze','Buy pullbacks to the 20 EMA in a strong ADX trend','Mean reversion with z-score and RSI confirmation','MACD momentum filtered by 200-day trend','Donchian breakout with ATR volatility filter'];
+$('ideaChips').innerHTML=IDEAS.map(i=>`<button onclick="$('idea').value=this.textContent">${esc(i)}</button>`).join('');
+async function loadSkills(){const d=await api('/api/skills');$('skills').innerHTML=d.skills.length?d.skills.map(s=>`<div class=sug style="cursor:default"><div class=row><b>✦ ${esc(s.name)}</b><span class=pill>${esc(s.category)}</span><span class="mut sm">${esc(s.model)} · ${esc(s.created)}</span><span class=grow></span>
+  <button class=sm onclick="runBT(cur,'${s.id}~def~swing')">Backtest on chart symbol</button><button class=sm onclick="bestFor(cur)">Compete vs library</button><button class="sm sell" onclick="delSkill('${s.id}')">Delete</button></div>
+  <div class=sm style="margin:4px 0">${esc(s.description)}</div><div class=sm>BUY <span class=expr>${esc(s.buy)}</span></div><div class=sm>SELL <span class=expr>${esc(s.sell)}</span></div>
+  ${s.params?.length?`<div class="sm mut">params: ${s.params.map(p=>esc(p.key)+'='+p.def).join(', ')}</div>`:''}
+  ${s.test?`<table style="margin-top:6px"><thead><tr><th>Backtest (1h swing)</th><th>Trades</th><th>Win</th><th>Return</th><th>MaxDD</th></tr></thead><tbody>${s.test.map(t=>`<tr><td>${t.symbol}</td><td>${t.trades}</td><td>${fmt(t.win_rate,0)}%</td><td>${pct(t.return_pct)}</td><td class=dn>${fmt(t.max_dd_pct,1)}%</td></tr>`).join('')}</tbody></table>`:''}</div>`).join(''):'<p class=mut>No AI skills yet. Describe an idea and let Qwen write one — it is validated, backtested, and joins the library for one-click AI and chat.</p>'}
+async function genSkill(){const b=$('genBtn');b.disabled=true;b.dataset.busy=1;$('skillMsg').innerHTML='<span class=mut>Qwen is designing, validating and backtesting your skill…</span>';
+  try{const s=await api('/api/skills/generate',{idea:$('idea').value});$('skillMsg').innerHTML=`<span class=up>✓ Created ${esc(s.name)} (${esc(s.id)})</span>`;loadSkills();refreshState()}
+  catch(e){$('skillMsg').innerHTML=`<span class=dn>${esc(e.message)}</span>`}delete b.dataset.busy;b.disabled=!AI}
+async function delSkill(id){if(!confirm('Delete this skill?'))return;await fetch('/api/skills?id='+encodeURIComponent(id),{method:'DELETE'});loadSkills()}
+
+/* ---------- chat ---------- */
+let chat=store.get('chat',[]);
+function renderChat(){$('msgs').innerHTML='<div class="msg bot">Hi! I can look up prices, scan markets, backtest strategies from the 970k-rule library and place <b>paper</b> trades. Try a question below.</div>'+chat.map(m=>m.role==='tool'?`<div class="tool" onclick="this.classList.toggle('open')">🔧 ${esc(m.content)}</div>`:`<div class="msg ${m.role==='user'?'user':'bot'}">${esc(m.content)}</div>`).join('');$('msgs').scrollTop=1e9}
+function chatClear(){chat=[];store.set('chat',chat);renderChat()}
+async function chatSend(text){
+  text=(text??$('chatIn').value).trim();if(!text||!AI)return;$('chatIn').value='';
+  chat.push({role:'user',content:text});renderChat();$('msgs').insertAdjacentHTML('beforeend','<div class="msg bot mut" id=typing>thinking on DGX Spark…</div>');$('msgs').scrollTop=1e9;
+  const b=$('chatBtn');b.disabled=true;b.dataset.busy=1;
+  try{const hist=chat.filter(m=>m.role!=='tool').map(m=>({role:m.role,content:m.content}));
+    const d=await api('/api/chat',{messages:hist});
+    for(const t of d.tools||[])chat.push({role:'tool',content:`${t.name}(${JSON.stringify(t.args)}) → ${JSON.stringify(t.result)}`});
+    chat.push({role:'assistant',content:d.reply});
+    if((d.tools||[]).some(t=>t.name==='place_order'))refreshState();
+    const q=(d.tools||[]).find(t=>t.name==='get_quote'||t.name==='best_strategies'||t.name==='place_order');if(q&&q.args.symbol){const c=q.args.symbol.includes('.')?q.args.symbol:'US.'+q.args.symbol.toUpperCase();pick(c)}
+  }catch(e){chat.push({role:'assistant',content:'⚠ '+e.message})}
+  store.set('chat',chat.slice(-60));renderChat();delete b.dataset.busy;b.disabled=!AI}
+api('/api/chat/presets').then(p=>$('chips').innerHTML=p.map(q=>`<button class="aibtn" onclick="chatSend(this.textContent)">${esc(q)}</button>`).join(''));
+
+/* ---------- boot ---------- */
+renderChat();refreshState().then(()=>{refreshWL();loadChart(true)});
+setInterval(()=>{if(!drag)loadChart()},2000);setInterval(refreshState,4000);setInterval(refreshWL,6000);
+const t0=store.get('tab','ai');if(t0!=='ai')showTab(t0);
+</script>
+</body>
+</html>

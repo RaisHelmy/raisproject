@@ -1,3 +1,4 @@
+import { AgentAccount, AgentStrip, AgentTicket, SessionMarketBanner, SourceBadge, useSource } from "./source";
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { Watchlist } from "./Watchlist";
@@ -110,6 +111,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const scoped = useScope();
   const safeCode = !!BY_CODE[code] && codeShown(code) ? code : codeShown("US.NVDA") ? "US.NVDA" : randomDefault();
   const viewMode: Mode = scoped ? "STOCK" : mode;
+  const src = useSource();
 
   return (
     <>
@@ -131,9 +133,9 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
             <button className={page === "settings" ? "active" : ""} onClick={() => setPage("settings")}>⚙ Settings</button>
           </div>
           <ModeHelp />
-          <span className="badge text-bg-warning d-none d-sm-inline">DEMO</span>
+          <SourceBadge />
           <div className="ms-auto d-flex align-items-center gap-3">
-            <AccountStrip />
+            {src.kind === "agent" ? <AgentStrip id={src.id} /> : <AccountStrip />}
             <SessionChip onOpen={() => setPage("sessions")} />
             <ScopeButton />
             <CurrencyToggle />
@@ -146,7 +148,10 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
         </div>
       </nav>
       <div className="container-fluid py-3">
-        {page === "trade" ? (
+        {src.kind === "agent" && ["auto", "quick", "sessions"].includes(page) && <SessionMarketBanner />}
+        {page === "trade" && src.kind === "agent" ? (
+          <><AgentTicket id={src.id} code={safeCode} /><AgentAccount id={src.id} /></>
+        ) : page === "trade" ? (
           <div className="row g-2">
             <div className="col-lg-3 col-xl-2"><Watchlist code={safeCode} onSelect={setCode} /></div>
             <div className="col-lg-9 col-xl-10">

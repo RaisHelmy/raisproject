@@ -4,7 +4,7 @@ import { fmt } from "./api";
 import { SHARIAH_LABEL, SHARIAH_NOTE, activityShariah, shariahOf } from "../shared/shariah";
 import { moomooSupported } from "../shared/moomoo";
 import { moomooOnly } from "./scope";
-import { shownInstruments, useScope } from "./scope";
+import { shownInstruments, usOnly, useScope } from "./scope";
 
 export function useNow(ms = 1000) {
   const [now, setNow] = useState(Date.now());
@@ -67,7 +67,7 @@ export function Watchlist({ code, onSelect }: { code: string; onSelect: (c: stri
   useScope();
   // Core markets by default; searching, the Shariah filter or the Bursa filter reach the full 1,000+ universe.
   const wide = !!q || halal || bursa;
-  const pool = wide ? UNIVERSE.filter((i) => !moomooOnly() || moomooSupported(i.code)) : shownInstruments();
+  const pool = wide ? UNIVERSE.filter((i) => (!moomooOnly() || moomooSupported(i.code)) && (!usOnly() || i.code.startsWith("US."))) : shownInstruments();
   const all = pool.filter((i) => (!allowed || allowed.includes(i.cls)) && (!bursa || i.code.startsWith("MY.")) && (!q || `${i.code} ${i.name}`.toLowerCase().includes(q.toLowerCase())) && (!halal || shariahOf(i.code).status === "compliant"));
   const list = all.slice(0, 60);
   return (
@@ -79,7 +79,7 @@ export function Watchlist({ code, onSelect }: { code: string; onSelect: (c: stri
             <button key={label} className={`chip ${i === filter ? "active" : ""}`} onClick={() => setFilter(i)}>{label}</button>
           ))}
           <button className={`chip ${halal ? "active" : ""}`} title={`Show only Shariah-compliant assets. ${SHARIAH_NOTE}`} onClick={() => setHalal((h) => !h)}>☪ Shariah</button>
-          <button className={`chip ${bursa ? "active" : ""}`} title="All Bursa Malaysia stocks on the SC Shariah list" onClick={() => setBursa((b) => !b)}>🇲🇾 Bursa</button>
+          {!usOnly() && <button className={`chip ${bursa ? "active" : ""}`} title="All Bursa Malaysia stocks on the SC Shariah list" onClick={() => setBursa((b) => !b)}>🇲🇾 Bursa</button>}
         </div>
         <div className="small text-secondary mt-1" style={{ fontSize: ".7rem" }}>
           {wide ? `${all.length.toLocaleString()} match${all.length === 1 ? "" : "es"}${all.length > list.length ? ` · showing ${list.length}, refine search` : ""}` : `${list.length} core markets · search ${UNIVERSE.length.toLocaleString()} assets`}

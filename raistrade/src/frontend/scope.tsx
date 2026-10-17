@@ -18,12 +18,24 @@ export function setMoomooOnly(v: boolean) {
 }
 export function useScope(): boolean {
   const [v, setV] = useState(on);
-  useEffect(() => { const f = () => setV(on); window.addEventListener("rt:scope", f); return () => window.removeEventListener("rt:scope", f); }, []);
+  const [, setU] = useState(us);
+  useEffect(() => { const f = () => { setV(on); setU(us); }; window.addEventListener("rt:scope", f); return () => window.removeEventListener("rt:scope", f); }, []);
   return v;
 }
 
-export const shownInstruments = () => (on ? INSTRUMENTS.filter((i) => moomooSupported(i.code)) : INSTRUMENTS);
-export const codeShown = (code: string) => !on || moomooSupported(code);
+// "US stocks only" (default on): hides Malaysia/HK and everything that isn't a US listing.
+const US_KEY = "rt.usOnly";
+let us = (() => { try { return localStorage.getItem(US_KEY) !== "0"; } catch { return true; } })();
+export const usOnly = () => us;
+export function setUsOnly(v: boolean) {
+  us = v;
+  try { localStorage.setItem(US_KEY, v ? "1" : "0"); } catch { /* ignore */ }
+  window.dispatchEvent(new Event("rt:scope"));
+}
+const usOk = (code: string) => !us || code.startsWith("US.");
+
+export const shownInstruments = () => INSTRUMENTS.filter((i) => (!on || moomooSupported(i.code)) && usOk(i.code));
+export const codeShown = (code: string) => (!on || moomooSupported(code)) && usOk(code);
 export const modeShown = (m: RuleMode) => !on || m === "STOCK";
 
 export function MoomooBadge({ code }: { code: string }) {
@@ -50,6 +62,10 @@ export function ScopeButton() {
                 <button className="btn-close ms-auto" onClick={() => setOpen(false)} />
               </div>
               <div className="modal-body">
+                <label className="d-flex align-items-center gap-2 mb-2 p-2 rounded" style={{ background: "var(--muted)" }}>
+                  <input type="checkbox" className="form-check-input m-0" checked={usOnly()} onChange={(e) => setUsOnly(e.target.checked)} />
+                  <span><b>🇺🇸 US stocks only</b><br /><span className="small text-secondary">Hides Malaysia (Bursa), Hong Kong and other markets everywhere — watchlist, Quick Invest, Combos and robot pickers.</span></span>
+                </label>
                 <label className="d-flex align-items-center gap-2 mb-3 p-2 rounded" style={{ background: "var(--muted)" }}>
                   <input type="checkbox" className="form-check-input m-0" checked={v} onChange={(e) => setMoomooOnly(e.target.checked)} />
                   <span><b>Show only what moomoo API can trade</b><br /><span className="small text-secondary">Hides binary options and USD/MYR across the app. Turn off to use the simulator-only extras.</span></span>

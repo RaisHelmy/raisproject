@@ -1,0 +1,14 @@
+/root/raisproject/raistrade/tools/raistrade-agent/target/x86_64-unknown-linux-musl/release/deps/serde-1a93feb028ce0986.d: /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs /root/raisproject/raistrade/tools/raistrade-agent/target/x86_64-unknown-linux-musl/release/build/serde-adf6ab9b48d4f8e3/out/private.rs
+
+/root/raisproject/raistrade/tools/raistrade-agent/target/x86_64-unknown-linux-musl/release/deps/libserde-1a93feb028ce0986.rlib: /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs /root/raisproject/raistrade/tools/raistrade-agent/target/x86_64-unknown-linux-musl/release/build/serde-adf6ab9b48d4f8e3/out/private.rs
+
+/root/raisproject/raistrade/tools/raistrade-agent/target/x86_64-unknown-linux-musl/release/deps/libserde-1a93feb028ce0986.rmeta: /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs /root/raisproject/raistrade/tools/raistrade-agent/target/x86_64-unknown-linux-musl/release/build/serde-adf6ab9b48d4f8e3/out/private.rs
+
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs:
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs:
+/root/raisproject/raistrade/tools/raistrade-agent/target/x86_64-unknown-linux-musl/release/build/serde-adf6ab9b48d4f8e3/out/private.rs:
+
+# env-dep:OUT_DIR=/root/raisproject/raistrade/tools/raistrade-agent/target/x86_64-unknown-linux-musl/release/build/serde-adf6ab9b48d4f8e3/out

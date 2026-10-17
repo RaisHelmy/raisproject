@@ -1,5 +1,7 @@
+import { usOnly } from "./scope";
+import { useSource } from "./source";
 import { useState } from "react";
-import { HORIZONS, RISKS, type QIAdvice, type QIHorizon, type QIInput, type QIRisk, advise, screeningPlan } from "../shared/quickInvest";
+import { HORIZONS, RISKS, type QIAdvice, type QIHorizon, type QIInput, type QIRisk, advise, isSmall, screeningPlan } from "../shared/quickInvest";
 import { PRESET_BY_ID } from "../shared/library";
 import { ruleOf, tplOf } from "../shared/combos";
 import { SHARIAH_LABEL } from "../shared/shariah";
@@ -38,9 +40,11 @@ export function QuickInvest() {
   const [progress, setProgress] = useState<number | null>(null);
   const [res, setRes] = useState<{ advice: QIAdvice; total: number; markets: number; inp: QIInput } | null>(null);
   const [starting, setStarting] = useState(false);
+  // With an agent selected, the new session trades that agent's moomoo PAPER account (US stocks, real prices).
+  const src = useSource();
 
   const run = async () => {
-    const inp: QIInput = { horizon, amountUSD: toUSD(amount), risk, shariah };
+    const inp: QIInput = { horizon, amountUSD: toUSD(amount), risk, shariah, usOnly: src.kind === "agent" || usOnly() };
     setRes(null); setProgress(0);
     const r = await screen(inp, setProgress);
     setProgress(null); setRes({ ...r, inp });
@@ -53,7 +57,7 @@ export function QuickInvest() {
     try {
       if (asNew) {
         const name = `Quick ${HORIZONS[inp.horizon].label.toLowerCase()} · ${RISKS[inp.risk].label}${inp.shariah ? " · ☪" : ""}`;
-        await api("/api/sessions", { body: { name, deposit_usd: inp.amountUSD, notes: `Quick Invest: ${HORIZONS[inp.horizon].label}, ${RISKS[inp.risk].label}, ${inp.shariah ? "Shariah-only" : "all markets"} · advice: ${VERDICT[advice.verdict].title} (${advice.score}/100)` } });
+        await api("/api/sessions", { body: { name, deposit_usd: src.kind === "agent" ? null : inp.amountUSD, agent_id: src.kind === "agent" ? src.id : null, notes: `Quick Invest: ${HORIZONS[inp.horizon].label}, ${RISKS[inp.risk].label}, ${inp.shariah ? "Shariah-only" : "all markets"} · advice: ${VERDICT[advice.verdict].title} (${advice.score}/100)` } });
       }
       let ok = 0;
       for (const p of advice.picks) {
@@ -90,11 +94,14 @@ export function QuickInvest() {
             <div className="d-flex gap-1 mt-1">{[200, 1000, 5000, 10000].map((x) => <button key={x} className="chip" onClick={() => setAmount(Math.round(fromUSD(toUSD(x))))}>{symbol()}{x.toLocaleString()}</button>)}</div></div>
           <div className="col-md-5"><div className="step-title">3 · How careful?</div>
             <div className="seg d-flex">{(Object.keys(RISKS) as QIRisk[]).map((k) => <button key={k} className={`flex-fill ${risk === k ? "active" : ""}`} title={RISKS[k].desc} onClick={() => setRisk(k)}>{RISKS[k].label}</button>)}</div>
-            <div className="small text-secondary mt-1">{RISKS[risk].desc} · up to {RISKS[risk].robots} robots · target dip ≤ {RISKS[risk].maxDD}%</div></div>
+            <div className="small text-secondary mt-1">{RISKS[risk].desc} · up to {isSmall({ horizon, amountUSD: toUSD(amount), risk, shariah }) ? "1 robot (small account)" : `${RISKS[risk].robots} robots`} · target dip ≤ {RISKS[risk].maxDD}%</div></div>
           <div className="col-md-4"><div className="step-title">4 · Shariah</div>
             <label className="d-flex align-items-center gap-2"><span className="agg-switch"><input type="checkbox" checked={shariah} onChange={(e) => setShariah(e.target.checked)} /><span /></span>
               <span className="small"><b>☪ Shariah-compliant only</b><br /><span className="text-secondary">Stocks on the SC Shariah list / passing the Musaffa screen. No binary options.</span></span></label></div>
         </div>
+        {isSmall({ horizon, amountUSD: toUSD(amount), risk, shariah }) && (
+          <div className="fee-check mid mt-3"><b>🪙 Small account mode</b> (under about {symbol()}{Math.round(fromUSD(240)).toLocaleString()}): 1 robot with the whole amount, stocks only, and only robots that still profit after the fees <i>your</i> order size pays. Tip: “This week” usually suits small amounts best.</div>
+        )}
         <div className="d-flex align-items-center gap-3 mt-3">
           <button className="btn btn-accent btn-lg px-4" disabled={progress != null} onClick={run}>{progress != null ? "Screening…" : "🔍 Screen & advise"}</button>
           {progress != null && <div className="flex-grow-1"><div className="small text-secondary mb-1">Backtesting every strategy on {screeningPlan({ horizon, amountUSD: toUSD(amount), risk, shariah }).stockCodes.length}+ markets… {Math.round(progress * 100)}%</div><div className="progress" style={{ height: 6 }}><div className="progress-bar bg-warning" style={{ width: `${progress * 100}%` }} /></div></div>}
@@ -122,7 +129,7 @@ export function QuickInvest() {
               <div className="step-title">Recommended combo ({res.advice.picks.length} robots)</div>
               {res.advice.picks.length ? (
                 <div className="table-responsive"><table className="table table-sm small-table tabular mb-2 align-middle">
-                  <thead><tr><th>Robot</th><th>Style</th><th className="text-end">Win</th><th className="text-end">Trades/day</th><th className="text-end">Position</th><th className="text-end">Costs</th><th>Shariah</th></tr></thead>
+                  <thead><tr><th>Robot</th><th>Style</th><th className="text-end">Win</th><th className="text-end">Trades/day</th><th className="text-end">Position</th><th className="text-end">Costs</th>{res.advice.small && <th className="text-end" title="Backtest profit per trade left after the fees your order size pays">Edge after fees</th>}<th>Shariah</th></tr></thead>
                   <tbody>{res.advice.picks.map((p) => (
                     <tr key={p.r.key}>
                       <td><AssetIcon code={p.r.code} size={20} /> {tplOf(p.r).icon} {ruleOf(p.r).name} <span className="text-secondary">· {p.r.code}</span> <span className={`badge ${p.r.verdict === "ROBUST" ? "text-bg-success" : "text-bg-info"}`}>{p.r.verdict === "ROBUST" ? "Consistent" : "Promising"}</span></td>
@@ -131,12 +138,13 @@ export function QuickInvest() {
                       <td className="text-end">{p.perDay.toFixed(1)}</td>
                       <td className="text-end">{money(p.positionUSD)}{p.cfg.mode === "STOCK" ? <span className="text-secondary"> ({p.cfg.amount})</span> : null}</td>
                       <td className={`text-end ${p.costPct > 1 ? "text-down" : ""}`}>{p.cfg.mode === "STOCK" ? `${p.costPct.toFixed(2)}%` : "—"}</td>
+                      {res.advice.small && <td className={`text-end ${(p.edgePct ?? 0) > 0 ? "text-up" : "text-down"}`}>{(p.edgePct ?? 0).toFixed(2)}%</td>}
                       <td><ShariahBadge code={p.r.code} mode={p.cfg.mode} /></td>
                     </tr>))}</tbody>
                 </table></div>
               ) : <div className="text-secondary small py-3">No robot qualified — see the suggestions.</div>}
               <div className="d-flex flex-wrap gap-2 mt-2">
-                <button className="btn btn-accent" disabled={starting || !res.advice.picks.length} onClick={() => start(true)}>{starting ? "Starting…" : `🚀 Start as new session with ${symbol()}${amount.toLocaleString()}`}</button>
+                <button className="btn btn-accent" disabled={starting || !res.advice.picks.length} onClick={() => start(true)}>{starting ? "Starting…" : src.kind === "agent" ? `🚀 Start on moomoo paper (${src.name})` : `🚀 Start as new session with ${symbol()}${amount.toLocaleString()}`}</button>
                 <button className="btn btn-outline-secondary" disabled={starting || !res.advice.picks.length} onClick={() => start(false)}>➕ Add to current session</button>
               </div>
               {res.advice.verdict === "NOT_SUITABLE" && res.advice.picks.length > 0 && <div className="small text-down mt-2">You can still start it, but we advise against it — see "Why".</div>}

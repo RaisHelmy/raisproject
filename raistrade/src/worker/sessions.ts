@@ -9,7 +9,7 @@ type Env = { DB: D1Database };
 
 export interface SessionRow {
   id: number; name: string; status: "ACTIVE" | "STOPPED"; parent_id: number | null; start_stock: number; start_binary: number;
-  end_stock: number | null; end_binary: number | null; notes: string | null; created_at: number; stopped_at: number | null;
+  end_stock: number | null; end_binary: number | null; notes: string | null; created_at: number; stopped_at: number | null; agent_id?: number | null;
 }
 
 export async function activeSession(db: D1Database): Promise<SessionRow | null> {
@@ -72,6 +72,12 @@ export function registerSessions(app: Hono<{ Bindings: Env }>) {
     return c.json({ ret: 0, data, active_id: rows.results.find((s) => s.status === "ACTIVE")?.id ?? null });
   });
 
+  /** The active session (light): which market its robots trade. */
+  app.get("/api/sessions/active", async (c) => {
+    const s = await c.env.DB.prepare("SELECT s.id, s.name, s.agent_id, a.name AS agent_name FROM sessions s LEFT JOIN agents a ON a.id=s.agent_id WHERE s.status='ACTIVE' ORDER BY s.id DESC LIMIT 1").first();
+    return c.json({ ret: 0, data: s ?? null });
+  });
+
   app.get("/api/sessions/:id", async (c) => {
     const db = c.env.DB, id = Number(c.req.param("id"));
     const s = await db.prepare("SELECT * FROM sessions WHERE id=?").bind(id).first<SessionRow>();
@@ -108,10 +114,13 @@ export function registerSessions(app: Hono<{ Bindings: Env }>) {
 
   app.post("/api/sessions", async (c) => {
     const db = c.env.DB, now = Date.now();
-    const b = await c.req.json<{ name?: string; ref_id?: number | null; copy_rule_ids?: number[]; deposit_usd?: number | null; notes?: string }>();
+    const b = await c.req.json<{ name?: string; ref_id?: number | null; copy_rule_ids?: number[]; deposit_usd?: number | null; notes?: string; agent_id?: number | null }>();
+    // agent_id: robots of this session trade the agent's moomoo PAPER account on real bars.
+    const agentId = b.agent_id ? Number(b.agent_id) : null;
+    if (agentId && !(await db.prepare("SELECT id FROM agents WHERE id=?").bind(agentId).first())) return c.json({ ret: -1, msg: "Agent not found" }, 400);
     const prev = await activeSession(db);
     if (prev) await stopSession(db, prev.id);
-    if (b.deposit_usd != null) {
+    if (b.deposit_usd != null && !agentId) {
       const dep = round(Number(b.deposit_usd), 2);
       if (!(dep >= 1 && dep <= 10_000_000)) return c.json({ ret: -1, msg: "Deposit must be between 1 and 10,000,000" }, 400);
       // A fresh deposit starts both accounts clean; positions from the previous session are closed out of the books.
@@ -123,12 +132,13 @@ export function registerSessions(app: Hono<{ Bindings: Env }>) {
     const bal = await balances(db);
     const count = await db.prepare("SELECT COUNT(*) AS n FROM sessions").first<{ n: number }>();
     const name = (b.name ?? "").trim().slice(0, 60) || `Session ${count!.n + 1}`;
-    const s = await db.prepare("INSERT INTO sessions (name, status, parent_id, start_stock, start_binary, notes, created_at) VALUES (?, 'ACTIVE', ?, ?, ?, ?, ?) RETURNING *")
-      .bind(name, b.ref_id ?? null, bal.stock, bal.binary, (b.notes ?? "").slice(0, 500) || null, now).first<SessionRow>();
+    const s = await db.prepare("INSERT INTO sessions (name, status, parent_id, start_stock, start_binary, notes, created_at, agent_id) VALUES (?, 'ACTIVE', ?, ?, ?, ?, ?, ?) RETURNING *")
+      .bind(name, b.ref_id ?? null, bal.stock, bal.binary, (b.notes ?? "").slice(0, 500) || null, now, agentId).first<SessionRow>();
     let copied = 0;
     if (b.ref_id && b.copy_rule_ids?.length) {
       const src = await db.prepare(`SELECT * FROM rules WHERE session_id=? AND id IN (${b.copy_rule_ids.map(() => "?").join(",")})`).bind(b.ref_id, ...b.copy_rule_ids).all<any>();
       for (const r of src.results) {
+        if (agentId && (r.mode !== "STOCK" || !String(r.code).startsWith("US."))) continue; // moomoo paper: US stocks only
         const ms = (KTYPES[r.ktype] ?? 60) * 1000;
         await db.prepare(`INSERT INTO rules (name, template, mode, code, ktype, params, amount, expiry, money_mgmt, stop_loss_pct, take_profit_pct, status, cur_stake, last_bar, created_at, updated_at, session_id, aggressive)
             VALUES (?,?,?,?,?,?,?,?,?,?,?, ?, ?, ?, ?, ?, ?, ?)`)

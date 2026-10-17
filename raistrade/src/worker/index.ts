@@ -10,6 +10,7 @@ import { registerMcp } from "./mcp";
 import { registerPublic } from "./public";
 import { registerReportOwner, registerReportPublic } from "./report";
 import { registerConfig } from "./config";
+import { registerAgentsOwner, registerAgentsPublic } from "./agents";
 
 // Demo backend modelled on the moomoo OpenAPI (OpenD) trade/quote surface, always in
 // TrdEnv.SIMULATE: quotes come from the deterministic local market in ../shared/market.
@@ -65,6 +66,7 @@ app.post("/api/logout", (c) => {
 
 registerPublic(app as never);
 registerReportPublic(app as never);
+registerAgentsPublic(app as never);
 registerMcp(app as never);
 
 app.use("/api/*", async (c, next) => {
@@ -251,10 +253,13 @@ app.get("/api/rules", async (c) => {
 });
 
 app.post("/api/rules", async (c) => {
-  if (!(await activeSession(c.env.DB))) return c.json({ ret: -1, code: "NO_SESSION", msg: "No active session — start a session first (Sessions page)." }, 409);
+  const session = await activeSession(c.env.DB);
+  if (!session) return c.json({ ret: -1, code: "NO_SESSION", msg: "No active session — start a session first (Sessions page)." }, 409);
   const b = await c.req.json<RuleInput>();
   const err = validateRule(b);
   if (err) return c.json({ ret: -1, msg: err }, 400);
+  if (session.agent_id && (b.mode !== "STOCK" || !String(b.code).startsWith("US.")))
+    return c.json({ ret: -1, msg: "This session trades moomoo paper via your agent: US stock robots only (no binary options, no MY/HK)." }, 400);
   const tpl = TEMPLATE_BY_ID[b.template]!;
   const params = Object.fromEntries(tpl.params.map((p) => [p.key, Number(b.params?.[p.key] ?? p.def)]));
   const now = Date.now();
@@ -262,10 +267,11 @@ app.post("/api/rules", async (c) => {
   const sl = b.mode === "STOCK" && Number(b.stop_loss_pct) > 0 ? Number(b.stop_loss_pct) : null;
   const tp = b.mode === "STOCK" && Number(b.take_profit_pct) > 0 ? Number(b.take_profit_pct) : null;
   const ms = KTYPES[b.ktype]! * 1000;
-  // The same robot twice just doubles the bet on one signal — refuse duplicates.
+  // The same robot twice in one session just doubles the bet on one signal — refuse duplicates.
+  // Only the current session counts: stopped sessions keep their (paused) robots, which must not block new ones.
   const dup = await c.env.DB
-    .prepare("SELECT id, name FROM rules WHERE status IN ('ACTIVE','PAUSED') AND template=? AND mode=? AND code=? AND ktype=? AND params=? AND COALESCE(expiry,0)=? AND money_mgmt=?")
-    .bind(b.template, b.mode, b.code, b.ktype, JSON.stringify(params), b.mode === "BINARY" ? Number(b.expiry) : 0, b.mode === "BINARY" ? b.money_mgmt ?? "FIXED" : "FIXED")
+    .prepare("SELECT id, name FROM rules WHERE status IN ('ACTIVE','PAUSED') AND session_id=? AND template=? AND mode=? AND code=? AND ktype=? AND params=? AND COALESCE(expiry,0)=? AND money_mgmt=?")
+    .bind(session.id, b.template, b.mode, b.code, b.ktype, JSON.stringify(params), b.mode === "BINARY" ? Number(b.expiry) : 0, b.mode === "BINARY" ? b.money_mgmt ?? "FIXED" : "FIXED")
     .first<{ id: number; name: string }>();
   if (dup) return c.json({ ret: -1, msg: `Already running as rule #${dup.id} (${dup.name}). Running it twice only doubles the risk on the same signal.` }, 409);
   // Start from the current bar so the rule acts on the next close, not a stale one.
@@ -330,6 +336,7 @@ app.get("/api/trades/all", async (c) => {
 registerSessions(app as never);
 registerReportOwner(app as never);
 registerConfig(app as never);
+registerAgentsOwner(app as never);
 registerRisk(app as never);
 
 app.all("/api/*", (c) => c.json({ ret: -1, msg: "Not found" }, 404));
