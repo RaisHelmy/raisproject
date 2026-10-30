@@ -7,6 +7,7 @@ import { UserDetail } from './pages/admin/UserDetail';
 import { Users } from './pages/admin/Users';
 import { Journal } from './pages/Journal';
 import { Landing } from './pages/Landing';
+import { PrayerGuides } from './pages/PrayerGuides';
 import { SignIn } from './pages/SignIn';
 import { SignUp } from './pages/SignUp';
 
@@ -28,6 +29,7 @@ export function App() {
           <Route path="/signup" element={<Gate need="guest"><SignUp /></Gate>} />
           <Route path="/" element={<Landing />} />
           <Route path="/journal" element={<Gate need="user"><Journal /></Gate>} />
+          <Route path="/guides" element={<Gate need="user"><PrayerGuides /></Gate>} />
           <Route path="/admin" element={<Gate need="admin"><AdminLayout /></Gate>}>
             <Route index element={<Users />} />
             <Route path="users/new" element={<CreateUser />} />
