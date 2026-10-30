@@ -20,15 +20,41 @@ const VERDICT = {
   NOT_SUITABLE: { icon: "❌", title: "Not suitable", cls: "bad", text: "We don't recommend starting this as it stands." },
 } as const;
 
-function screen(inp: QIInput, onProgress: (p: number) => void) {
+/** moomoo account: real bars for each code × timeframe from the agent (asking registers them; the agent
+ *  uploads them within ~15–30 s). Waits up to 90 s and returns what arrived. */
+async function realBars(agentId: number, codes: string[], ktypes: string[], onProgress: (p: number) => void) {
+  const out: Record<string, Record<string, any[]>> = {};
+  const want = codes.flatMap((c) => ktypes.map((k) => [c, k] as const));
+  for (let round = 0; round < 10; round++) {
+    let have = 0;
+    for (const [c, k] of want) {
+      if (out[c]?.[k]?.length) { have++; continue; }
+      const r = await api(`/api/agents/${agentId}/chart?code=${encodeURIComponent(c)}&ktype=${k}`).catch(() => null);
+      if (r?.data?.candles?.length) { (out[c] ??= {})[k] = r.data.candles; have++; }
+    }
+    onProgress((have / want.length) * 0.5);
+    if (have >= want.length * 0.9) break;
+    await new Promise((res) => setTimeout(res, 9000));
+  }
+  return out;
+}
+
+async function screen(inp: QIInput, onProgress: (p: number) => void, agentId: number | null) {
   const plan = screeningPlan(inp);
+  let real: Record<string, Record<string, any[]>> | undefined;
+  if (agentId) {
+    // Real moomoo bars only (kept to 20 stocks so the agent's subscription quota isn't exhausted).
+    const codes = plan.stockCodes.slice(0, 20);
+    for (const j of plan.jobs) j.codes = j.codes.filter((c) => codes.includes(c));
+    real = await realBars(agentId, codes, [...new Set(plan.presets.filter((p) => p.mode === "STOCK").map((p) => p.ktype))], onProgress);
+  }
   return new Promise<{ advice: QIAdvice; total: number; markets: number }>((resolve) => {
     const w = new Worker(new URL("./screen.worker.ts", import.meta.url), { type: "module", name: DEMO ? `off:${DEMO_OFFSET}` : "screen" });
     w.onmessage = (e: MessageEvent<ScreenMsg>) => {
-      if (e.data.type === "progress") onProgress(e.data.done / e.data.total);
+      if (e.data.type === "progress") onProgress(agentId ? 0.5 + (e.data.done / e.data.total) * 0.5 : e.data.done / e.data.total);
       else { w.terminate(); resolve({ advice: advise(inp, e.data.results), total: plan.total, markets: new Set(plan.jobs.flatMap((j) => j.codes)).size }); }
     };
-    w.postMessage({ jobs: plan.jobs });
+    w.postMessage({ jobs: plan.jobs, real });
   });
 }
 
@@ -46,7 +72,7 @@ export function QuickInvest() {
   const run = async () => {
     const inp: QIInput = { horizon, amountUSD: toUSD(amount), risk, shariah, usOnly: src.kind === "agent" || usOnly() };
     setRes(null); setProgress(0);
-    const r = await screen(inp, setProgress);
+    const r = await screen(inp, setProgress, src.kind === "agent" ? src.id : null);
     setProgress(null); setRes({ ...r, inp });
   };
   const start = async (asNew: boolean) => {
@@ -104,7 +130,7 @@ export function QuickInvest() {
         )}
         <div className="d-flex align-items-center gap-3 mt-3">
           <button className="btn btn-accent btn-lg px-4" disabled={progress != null} onClick={run}>{progress != null ? "Screening…" : "🔍 Screen & advise"}</button>
-          {progress != null && <div className="flex-grow-1"><div className="small text-secondary mb-1">Backtesting every strategy on {screeningPlan({ horizon, amountUSD: toUSD(amount), risk, shariah }).stockCodes.length}+ markets… {Math.round(progress * 100)}%</div><div className="progress" style={{ height: 6 }}><div className="progress-bar bg-warning" style={{ width: `${progress * 100}%` }} /></div></div>}
+          {progress != null && <div className="flex-grow-1"><div className="small text-secondary mb-1">{src.kind === "agent" ? (progress < 0.5 ? "📡 Fetching real moomoo bars for 20 stocks (up to ~90 s)…" : "Backtesting on real moomoo bars…") : `Backtesting every strategy on ${screeningPlan({ horizon, amountUSD: toUSD(amount), risk, shariah }).stockCodes.length}+ markets…`} {Math.round(progress * 100)}%</div><div className="progress" style={{ height: 6 }}><div className="progress-bar bg-warning" style={{ width: `${progress * 100}%` }} /></div></div>}
         </div>
       </div>
 

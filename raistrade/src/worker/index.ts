@@ -4,9 +4,11 @@ import { BY_CODE, INSTRUMENTS, KTYPES, klines, priceAt, round, snapshot } from "
 import { MONEY_MGMT, RULE_KTYPES, TEMPLATE_BY_ID } from "../shared/strategies";
 import { audit, openBinary, placeOrder, settle } from "./engine";
 import { estimateCosts } from "../shared/costs";
-import { activeSession, registerSessions, sessionParam } from "./sessions";
+import { activeSession, registerSessions, scopeOf, sessionParam } from "./sessions";
 import { registerRisk, riskGate } from "./risk";
 import { registerMcp } from "./mcp";
+import { registerReconcile } from "./reconcile";
+import { registerInvestMcp, registerInvestMcpOwner, type InternalApi } from "./investMcp";
 import { registerPublic } from "./public";
 import { registerReportOwner, registerReportPublic } from "./report";
 import { registerConfig } from "./config";
@@ -68,6 +70,20 @@ registerPublic(app as never);
 registerReportPublic(app as never);
 registerAgentsPublic(app as never);
 registerMcp(app as never);
+// The Invest MCP calls RaisTrade's own /api as the owner (short-lived signed cookie), so it follows exactly the
+// same validation, duplicate checks, risk gate and audit log as the app.
+const internalApi: InternalApi = async (c, path, scope, init) => {
+  const payload = `${c.env.ADMIN_USER}.${Math.floor(Date.now() / 1000) + 120}`;
+  const res = await app.request(path, {
+    method: init?.method ?? (init?.body ? "POST" : "GET"),
+    headers: { cookie: `${COOKIE}=${payload}.${await hmac(secret(c.env), payload)}`, "x-rt-scope": scope, ...(init?.body ? { "content-type": "application/json" } : {}) },
+    body: init?.body ? JSON.stringify(init.body) : undefined,
+  }, c.env, c.executionCtx);
+  const data: any = await res.json().catch(() => ({ ret: -1, msg: res.statusText }));
+  if (!res.ok || data.ret !== 0) throw new Error(data.msg ?? `HTTP ${res.status}`);
+  return data;
+};
+registerInvestMcp(app as never, internalApi);
 
 app.use("/api/*", async (c, next) => {
   const raw = getCookie(c, COOKIE) ?? "";
@@ -134,7 +150,7 @@ app.get("/api/trd/orders", async (c) => {
 });
 
 app.post("/api/trd/orders", async (c) => {
-  if (!(await activeSession(c.env.DB))) return c.json({ ret: -1, code: "NO_SESSION", msg: "No active session — start a session first (Sessions page)." }, 409);
+  if (!(await activeSession(c.env.DB))) return c.json({ ret: -1, code: "NO_SESSION", msg: "No running Demo session — start one on the Sessions page (Demo account)." }, 409);
   const b = await c.req.json<{ code: string; trd_side: string; order_type: string; qty: number; price?: number; expected_px?: number; quote_ts?: number; max_cost_pct?: number; accept_costs?: boolean }>();
   const inst = BY_CODE[b.code];
   const qty = Number(b.qty);
@@ -181,7 +197,7 @@ app.get("/api/binary/trades", async (c) => {
 });
 
 app.post("/api/binary/trades", async (c) => {
-  if (!(await activeSession(c.env.DB))) return c.json({ ret: -1, code: "NO_SESSION", msg: "No active session — start a session first (Sessions page)." }, 409);
+  if (!(await activeSession(c.env.DB))) return c.json({ ret: -1, code: "NO_SESSION", msg: "No running Demo session — start one on the Sessions page (Demo account)." }, 409);
   const b = await c.req.json<{ code: string; direction: "CALL" | "PUT"; amount: number; expiry: number }>();
   const inst = BY_CODE[b.code];
   const amount = round(Number(b.amount), 2);
@@ -247,19 +263,26 @@ function validateRule(b: RuleInput): string | null {
 
 app.get("/api/rules", async (c) => {
   await settle(c.env.DB);
-  const sid = await sessionParam(c.env.DB, c.req.query("session"));
+  const sid = await sessionParam(c.env.DB, c.req.query("session"), await scopeOf(c));
   const r = await c.env.DB.prepare("SELECT * FROM rules WHERE status != 'DELETED' AND session_id=? ORDER BY id DESC").bind(sid).all();
   return c.json({ ret: 0, data: r.results });
 });
 
 app.post("/api/rules", async (c) => {
-  const session = await activeSession(c.env.DB);
-  if (!session) return c.json({ ret: -1, code: "NO_SESSION", msg: "No active session — start a session first (Sessions page)." }, 409);
+  // Robots join the running session of the account the app is looking at (demo or an agent's paper account).
+  const scope = await scopeOf(c);
+  if (scope.startsWith("real:")) return c.json({ ret: -1, msg: "Robots can't trade the REAL moomoo account from RaisTrade. Switch the account view to Paper." }, 400);
+  const session = await activeSession(c.env.DB, scope);
+  if (!session) return c.json({ ret: -1, code: "NO_SESSION", msg: `No running session for this account (${scope === "demo" ? "Demo" : "moomoo paper"}) — start one on the Sessions page.` }, 409);
   const b = await c.req.json<RuleInput>();
   const err = validateRule(b);
   if (err) return c.json({ ret: -1, msg: err }, 400);
-  if (session.agent_id && (b.mode !== "STOCK" || !String(b.code).startsWith("US.")))
-    return c.json({ ret: -1, msg: "This session trades moomoo paper via your agent: US stock robots only (no binary options, no MY/HK)." }, 400);
+  if (session.agent_id) {
+    // Each agent trades one moomoo paper account (US or HK): robots must be stocks of that market.
+    const mk = (await c.env.DB.prepare("SELECT market FROM agents WHERE id=?").bind(session.agent_id).first<{ market: string }>())?.market ?? "US";
+    if (b.mode !== "STOCK" || !String(b.code).startsWith(`${mk}.`))
+      return c.json({ ret: -1, msg: `This session trades the moomoo ${mk} paper account: ${mk} stock robots only (no binary options, no other markets).` }, 400);
+  }
   const tpl = TEMPLATE_BY_ID[b.template]!;
   const params = Object.fromEntries(tpl.params.map((p) => [p.key, Number(b.params?.[p.key] ?? p.def)]));
   const now = Date.now();
@@ -276,10 +299,13 @@ app.post("/api/rules", async (c) => {
   if (dup) return c.json({ ret: -1, msg: `Already running as rule #${dup.id} (${dup.name}). Running it twice only doubles the risk on the same signal.` }, 409);
   // Start from the current bar so the rule acts on the next close, not a stale one.
   const row = await c.env.DB
-    .prepare(`INSERT INTO rules (name, template, mode, code, ktype, params, amount, expiry, money_mgmt, stop_loss_pct, take_profit_pct, status, cur_stake, last_bar, created_at, updated_at, session_id, aggressive)
-              VALUES (?,?,?,?,?,?,?,?,?,?,?, 'ACTIVE', ?, ?, ?, ?, (SELECT id FROM sessions WHERE status='ACTIVE' ORDER BY id DESC LIMIT 1), ?) RETURNING *`)
+    .prepare(`INSERT INTO rules (name, template, mode, code, ktype, params, amount, expiry, money_mgmt, stop_loss_pct, take_profit_pct, status, stop_reason, cur_stake, last_bar, created_at, updated_at, session_id, aggressive)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`)
     .bind(name, b.template, b.mode, b.code, b.ktype, JSON.stringify(params), Number(b.amount), b.mode === "BINARY" ? Number(b.expiry) : null,
-      b.mode === "BINARY" ? b.money_mgmt ?? "FIXED" : "FIXED", sl, tp, Number(b.amount), Math.floor(now / ms) * ms - ms, now, now, b.aggressive ? 1 : 0)
+      b.mode === "BINARY" ? b.money_mgmt ?? "FIXED" : "FIXED", sl, tp,
+      // An open reconciliation issue: new robots wait for the same approval as the paused ones.
+      (session as any).issue ? "PAUSED" : "ACTIVE", (session as any).issue ? "Waiting for your approval: moomoo positions don't match RaisTrade" : null,
+      Number(b.amount), Math.floor(now / ms) * ms - ms, now, now, session.id, b.aggressive ? 1 : 0)
     .first<{ id: number }>();
   await audit(c.env.DB, "admin", "RULE_CREATED", { name, template: b.template, mode: b.mode, code: b.code, ktype: b.ktype, params, amount: b.amount, expiry: b.expiry, money_mgmt: b.money_mgmt, sl, tp }, row!.id);
   return c.json({ ret: 0, data: row });
@@ -321,20 +347,22 @@ app.get("/api/audit", async (c) => {
   const rule = c.req.query("rule_id");
   const q = rule
     ? c.env.DB.prepare("SELECT a.*, r.name AS rule_name FROM audit_log a LEFT JOIN rules r ON r.id=a.rule_id WHERE a.rule_id=? ORDER BY a.id DESC LIMIT 300").bind(Number(rule))
-    : c.env.DB.prepare("SELECT a.*, r.name AS rule_name FROM audit_log a LEFT JOIN rules r ON r.id=a.rule_id WHERE a.session_id=? ORDER BY a.id DESC LIMIT 300").bind(await sessionParam(c.env.DB, c.req.query("session")));
+    : c.env.DB.prepare("SELECT a.*, r.name AS rule_name FROM audit_log a LEFT JOIN rules r ON r.id=a.rule_id WHERE a.session_id=? ORDER BY a.id DESC LIMIT 300").bind(await sessionParam(c.env.DB, c.req.query("session"), await scopeOf(c)));
   return c.json({ ret: 0, data: (await q.all()).results });
 });
 
 app.get("/api/trades/all", async (c) => {
   const r = await c.env.DB
     .prepare("SELECT t.*, r.name AS rule_name, r.code FROM rule_trades t JOIN rules r ON r.id=t.rule_id WHERE t.session_id=? ORDER BY t.id DESC LIMIT 300")
-    .bind(await sessionParam(c.env.DB, c.req.query("session")))
+    .bind(await sessionParam(c.env.DB, c.req.query("session"), await scopeOf(c)))
     .all();
   return c.json({ ret: 0, data: r.results });
 });
 
 registerSessions(app as never);
 registerReportOwner(app as never);
+registerInvestMcpOwner(app as never);
+registerReconcile(app as never);
 registerConfig(app as never);
 registerAgentsOwner(app as never);
 registerRisk(app as never);

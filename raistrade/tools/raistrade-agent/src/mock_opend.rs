@@ -25,9 +25,11 @@ pub struct Faults {
     pub drop_on_place: bool,
     /// Behave like a moomoo paper account: refuse OrderType_Stop.
     pub no_stop_orders: bool,
+    /// Behave like a moomoo paper account: no Trd_UpdateOrderFill pushes (only order status + positions).
+    pub no_fill_pushes: bool,
 }
 impl Default for Faults {
-    fn default() -> Self { Faults { delay_ms: 0, duplicate: false, garbage: false, mute: false, keepalive_secs: 10, reorder_pushes: false, drop_on_place: false, no_stop_orders: false } }
+    fn default() -> Self { Faults { delay_ms: 0, duplicate: false, garbage: false, mute: false, keepalive_secs: 10, reorder_pushes: false, drop_on_place: false, no_stop_orders: false, no_fill_pushes: false } }
 }
 
 #[derive(Default)]
@@ -106,8 +108,9 @@ fn try_fill(s: &mut State, i: usize) -> Vec<Vec<u8>> {
         Some(p) => { if signed > 0.0 { p.cost_price = Some((p.cost_price.unwrap_or(0.0) * p.qty + fill_px * signed) / (p.qty + signed)); } p.qty += signed; }
         None => s.positions.push(Position { code: o.code.clone(), name: "Apple".into(), qty: signed, cost_price: Some(fill_px), sec_market: Some(2), ..Default::default() }),
     }
-    let o = &mut s.orders[i];
-    o.order_status = 11; o.fill_qty = Some(o.qty); o.fill_avg_price = Some(fill_px); o.update_timestamp = Some(ts() + 0.001);
+    { let o = &mut s.orders[i]; o.order_status = 11; o.fill_qty = Some(o.qty); o.fill_avg_price = Some(fill_px); o.update_timestamp = Some(ts() + 0.001); }
+    if s.faults.no_fill_pushes { let o = &s.orders[i]; return vec![order_push(o)]; }
+    let o = &s.orders[i];
     vec![fill_push(&f), order_push(o)]
 }
 

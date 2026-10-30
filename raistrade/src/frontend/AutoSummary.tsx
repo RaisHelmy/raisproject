@@ -7,6 +7,7 @@ import { api, money } from "./api";
 import { chartColors, useTheme } from "./theme";
 import type { Rule } from "./AutoTrade";
 import { Cleansing } from "./Cleansing";
+import { useAgent, useSource } from "./source";
 
 // Comprehensive auto-trade summary for the active session: performance vs break-even, exposure,
 // drawdown, hourly P/L, breakdowns by market and strategy, and warnings that need attention.
@@ -49,11 +50,16 @@ export function AutoSummary({ rules }: { rules: Rule[] }) {
   const [trades, setTrades] = useState<Trade[]>([]);
   const [acc, setAcc] = useState<any>(null);
   const [halts, setHalts] = useState<any[]>([]);
+  // moomoo paper (agent) sessions: P/L comes from moomoo's net asset, not RaisTrade's demo accounts.
+  const src = useSource();
+  const agent = useAgent(src.kind === "agent" ? src.id : null);
+  const [sess, setSess] = useState<{ start_total: number; end_total: number; created_at: number } | null>(null);
   const [open, setOpen] = useState(() => { try { return localStorage.getItem("rt.summaryOpen") !== "0"; } catch { return true; } });
   useEffect(() => {
     const load = () => {
       api("/api/trades/all").then((r) => setTrades(r.data)).catch(() => {});
       api("/api/trd/accinfo").then(setAcc).catch(() => {});
+      api("/api/sessions/active").then((r) => r.data ? api(`/api/sessions/${r.data.id}`).then((d) => setSess(d.data.summary)) : setSess(null)).catch(() => {});
       api("/api/risk").then((r) => setHalts(r.data.halts)).catch(() => {});
     };
     load();
@@ -77,19 +83,28 @@ export function AutoSummary({ rules }: { rules: Rule[] }) {
       return [...m].sort((a, b) => b[1].pnl - a[1].pnl);
     };
     const tplOf = (t: Trade) => TEMPLATE_BY_ID[rules.find((r) => r.id === t.rule_id)?.template ?? ""]?.name ?? "Other";
-    const openStake = trades.filter((t) => t.status === "OPEN" && t.kind === "BINARY").reduce((a, t) => a + t.qty, 0);
-    const equity = acc ? acc.binary.balance + (acc.binary.invested ?? 0) : null;
-    const pnl = rules.reduce((a, r) => a + r.pnl, 0);
+    const paper = src.kind === "agent" && agent?.portfolio && (agent.portfolio as any).env === "paper" ? (agent.portfolio as any) : null;
+    const px = (code: string) => paper?.positions?.find((x: any) => x.symbol === code)?.price as number | undefined;
+    // Robots' open positions, marked to moomoo's live price.
+    const held = rules.filter((r) => r.pos_qty > 0);
+    const openValue = held.reduce((a, r) => a + r.pos_qty * (px(r.code) ?? r.entry_price ?? 0), 0);
+    const unreal = held.reduce((a, r) => a + (px(r.code) != null && r.entry_price ? (px(r.code)! - r.entry_price) * r.pos_qty : 0), 0);
+    const openStake = paper ? openValue : trades.filter((t) => t.status === "OPEN" && t.kind === "BINARY").reduce((a, t) => a + t.qty, 0);
+    const equity = paper ? Number(paper.total_assets) || null : acc ? acc.binary.balance + (acc.binary.invested ?? 0) : null;
+    const realized = rules.reduce((a, r) => a + r.pnl, 0);
+    // Account P/L = moomoo net asset now − at session start (includes every position, also ones not from robots).
+    const account = paper && sess ? (Number(paper.total_assets) || sess.end_total) - sess.start_total : null;
+    const pnl = account ?? realized;
     const ranked = [...rules].filter((r) => r.wins + r.losses > 0).sort((a, b) => b.pnl - a.pnl);
     return {
-      n, wins, rate: n ? wins / n : null, be, pnl, h1: inLast(3600_000), h24: inLast(86_400_000), mdd,
+      n, wins, rate: n ? wins / n : null, be, pnl, account, realized, unreal, start: sess?.start_total ?? null, h1: inLast(3600_000), h24: inLast(86_400_000), mdd,
       exp: n ? closed.reduce((a, t) => a + (t.pnl ?? 0), 0) / n : null, avgWin: wins ? closed.filter((t) => t.status === "WON").reduce((a, t) => a + (t.pnl ?? 0), 0) / wins : 0,
       avgLoss: n - wins ? -closed.filter((t) => t.status === "LOST").reduce((a, t) => a + (t.pnl ?? 0), 0) / (n - wins) : 0,
       openN: trades.filter((t) => t.status === "OPEN").length, openStake, equity, expoPct: equity ? openStake / equity : 0,
       best: ranked[0], worst: ranked.at(-1), byMarket: by((t) => groupOfCode(t.code)), byStrat: by(tplOf),
       perHour: n && sorted.length > 1 ? n / Math.max(1, ((sorted.at(-1)!.closed_at ?? 0) - (sorted[0]!.closed_at ?? 0)) / 3600_000) : null,
     };
-  }, [trades, rules, acc]);
+  }, [trades, rules, acc, agent, sess, src.kind]);
 
   const counts = { act: rules.filter((r) => r.status === "ACTIVE").length, pau: rules.filter((r) => r.status === "PAUSED").length, stp: rules.filter((r) => r.status === "STOPPED").length };
   const warnings: { lvl: "bad" | "mid"; text: string }[] = [];
@@ -114,7 +129,10 @@ export function AutoSummary({ rules }: { rules: Rule[] }) {
       </div>
       <div className="row g-2">
         <Kpi l="Robots" v={<>{counts.act} <span className="text-secondary fs-6">running</span></>} sub={`${counts.pau} paused · ${counts.stp} auto-stopped · ${rules.length} total`} />
-        <Kpi l="Net P/L" v={sgn(s.pnl)} cls={s.pnl >= 0 ? "text-up" : "text-down"} sub={<>last hour <span className={s.h1 >= 0 ? "text-up" : "text-down"}>{sgn(s.h1)}</span> · 24h <span className={s.h24 >= 0 ? "text-up" : "text-down"}>{sgn(s.h24)}</span></>} />
+        {s.account != null
+          ? <Kpi l="Net P/L (moomoo)" v={sgn(s.account)} cls={s.account >= 0 ? "text-up" : "text-down"} title="moomoo net asset now minus at session start — every position in the paper account, live"
+              sub={<>vs start {money(s.start!)} ({((s.account / s.start!) * 100).toFixed(2)}%) · robots: closed <span className={s.realized >= 0 ? "text-up" : "text-down"}>{sgn(s.realized)}</span>, open <span className={s.unreal >= 0 ? "text-up" : "text-down"}>{sgn(s.unreal)}</span></>} />
+          : <Kpi l="Net P/L" v={sgn(s.pnl)} cls={s.pnl >= 0 ? "text-up" : "text-down"} sub={<>last hour <span className={s.h1 >= 0 ? "text-up" : "text-down"}>{sgn(s.h1)}</span> · 24h <span className={s.h24 >= 0 ? "text-up" : "text-down"}>{sgn(s.h24)}</span></>} />}
         <Kpi l="Win rate" v={pct(s.rate)} cls={s.rate != null && s.be != null ? (s.rate >= s.be ? "text-up" : "text-down") : ""} sub={s.be != null ? `needs ${pct(s.be)} to break even · ${s.wins}W/${s.n - s.wins}L` : `${s.wins}W/${s.n - s.wins}L`} />
         <Kpi l="Expected per trade" v={s.exp == null ? "—" : sgn(s.exp)} cls={s.exp == null ? "" : s.exp >= 0 ? "text-up" : "text-down"} sub={`avg win ${money(s.avgWin)} · avg loss ${money(s.avgLoss)}`} title="Average result of a closed trade, after costs" />
         <Kpi l="Open exposure" v={money(s.openStake)} cls={s.expoPct > MAX_BOT_EXPOSURE * 0.8 ? "text-warning" : ""} sub={s.equity ? `${pct(s.expoPct)} of balance · cap ${MAX_BOT_EXPOSURE * 100}%` : ""} />

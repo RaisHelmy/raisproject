@@ -1,6 +1,11 @@
 import { DEMO } from "./demo/clock";
 import { currency, fromUSD } from "./currency";
 
+/** Which account the app is looking at (top-bar source picker) — sessions and robots are per account. */
+function scopeHeader() {
+  try { const v = JSON.parse(localStorage.getItem("rt.source") ?? "null"); return v?.kind === "agent" && typeof v.id === "number" ? `agent:${v.id}` : "demo"; } catch { return "demo"; }
+}
+
 export async function api<T = any>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   if (DEMO) {
     const { mockApi } = await import("./demo/mock");
@@ -10,7 +15,7 @@ export async function api<T = any>(path: string, init?: { method?: string; body?
   }
   const res = await fetch(path, {
     method: init?.method ?? (init?.body ? "POST" : "GET"),
-    headers: init?.body ? { "content-type": "application/json" } : undefined,
+    headers: { ...(init?.body ? { "content-type": "application/json" } : {}), "x-rt-scope": scopeHeader() },
     body: init?.body ? JSON.stringify(init.body) : undefined,
     credentials: "same-origin",
   });

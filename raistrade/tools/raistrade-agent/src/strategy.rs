@@ -274,7 +274,8 @@ impl Engine {
         // 2. A clean run promotes the bundle to "last good".
         if self.store.meta.errors == 0 && now.saturating_sub(self.store.meta.active_since) >= GOOD_AFTER_MS && self.store.last_good.as_ref().map(|b| b.version) != Some(bundle.version)
             && self.store.mark_good().is_ok() { let _ = ev.append("bundle_good", json!({ "version": bundle.version })); }
-        // 3. Rules.
+        // 3. Rules — on positions freshly read from the broker (paper accounts don't push fills).
+        if let Err(e) = gate.refresh_book(20_000) { let _ = ev.append("engine_book_refresh_error", json!({ "error": e.to_string() })); }
         let mut prices: HashMap<String, Option<f64>> = HashMap::new();
         let mut breach: Option<String> = None;
         for r in bundle.rules.iter().filter(|r| r.enabled) {
@@ -310,7 +311,7 @@ impl Engine {
                 // A position in our symbol with nothing managing it (e.g. after a restart or rollback): protect it.
                 if pos.0 > 0.0 { s.phase = Phase::Long { stop: None }; let _ = ev.append("engine_adopt_position", json!({ "rule": r.id, "qty": pos.0 })); return self.step(r, s, 0, px, now, gate, ev); }
                 if sig == 1 {
-                    let req = OrderReq { client_order_id: new_client_order_id(&r.id), symbol: r.symbol.clone(), side: Side::Buy, qty: r.qty, price: r2(px * 1.002), role: OrderRole::Entry, stop_price: None };
+                    let req = OrderReq { client_order_id: new_client_order_id(&r.id), symbol: r.symbol.clone(), side: Side::Buy, qty: r.qty, price: r2(px * 1.002), role: OrderRole::Entry, stop_price: None, extended: false };
                     let (cid, b) = { let o = self.submit(gate, req); self.resolve(o, &r.id, "entry", ev) };
                     if let Some(cid) = cid { let _ = ev.append("engine_entry", json!({ "rule": r.id, "symbol": r.symbol, "qty": r.qty, "price": r2(px * 1.002), "cid": cid })); s.phase = Phase::Entering { cid, since: now }; }
                     return b;
@@ -320,8 +321,11 @@ impl Engine {
                 let st = status(gate, &cid);
                 // Wait for the fill to reach the book (the order status can arrive before the fill push).
                 if st == "FILLED_ALL" {
+                    // The broker says it filled, so we own the shares even if the book hasn't caught up:
+                    // never fall back to Flat here (that re-bought the same position on paper accounts).
+                    let pos = if pos.0 > 0.0 { pos } else { let _ = gate.refresh_book(0); gate.book().get(&r.symbol).map(|b| (b.qty, b.avg)).unwrap_or((0.0, 0.0)) };
                     if pos.0 > 0.0 { s.phase = Phase::Long { stop: None }; }
-                    else if now.saturating_sub(since) > 3 * r.bar_secs * 1000 { s.phase = Phase::Flat; let _ = ev.append("engine_fill_not_in_book", json!({ "rule": r.id, "cid": cid })); }
+                    // Otherwise keep waiting in Entering: the book is re-read from the broker every 20 s.
                 }
                 else if Gate::is_final_status(&st) || st == "NOT_FOUND" { s.phase = if pos.0 > 0.0 { Phase::Long { stop: None } } else { Phase::Flat }; }
                 else if now.saturating_sub(since) > 2 * r.bar_secs * 1000 { let _ = gate.cancel(&cid); }
@@ -348,7 +352,7 @@ impl Engine {
                 let local_hit = s.local_stop.is_some_and(|sp| px <= sp);
                 if sig == -1 || tp_hit || local_hit {
                     if let Some(c) = &stop { if gate.cancel(c).is_err() { s.phase = Phase::Long { stop }; return None; } }
-                    let req = OrderReq { client_order_id: new_client_order_id(&r.id), symbol: r.symbol.clone(), side: Side::Sell, qty: pos.0, price: r2(px * 0.998), role: OrderRole::Exit, stop_price: None };
+                    let req = OrderReq { client_order_id: new_client_order_id(&r.id), symbol: r.symbol.clone(), side: Side::Sell, qty: pos.0, price: r2(px * 0.998), role: OrderRole::Exit, stop_price: None, extended: false };
                     let (cid, b) = { let o = self.submit(gate, req); self.resolve(o, &r.id, "exit", ev) };
                     s.phase = match cid { Some(cid) => { let _ = ev.append("engine_exit", json!({ "rule": r.id, "reason": if local_hit { "agent_stop" } else if tp_hit { "take_profit" } else { "signal" }, "qty": pos.0, "cid": cid })); Phase::Exiting { cid } } None => Phase::Long { stop: None } };
                     return b;
@@ -362,7 +366,7 @@ impl Engine {
                             s.phase = Phase::Long { stop: None };
                             return None;
                         }
-                        let req = OrderReq { client_order_id: new_client_order_id(&r.id), symbol: r.symbol.clone(), side: Side::Sell, qty: pos.0, price: sp, role: OrderRole::ProtectiveStop, stop_price: Some(sp) };
+                        let req = OrderReq { client_order_id: new_client_order_id(&r.id), symbol: r.symbol.clone(), side: Side::Sell, qty: pos.0, price: sp, role: OrderRole::ProtectiveStop, stop_price: Some(sp), extended: false };
                         let o = self.submit(gate, req);
                         // Broker can't hold stops here (moomoo paper accounts): protect the position from the agent instead.
                         if let Outcome::Error(e) = &o { if e.to_lowercase().contains("not support") {
@@ -520,6 +524,21 @@ mod tests {
         assert!(r.g.book().get("US.AAPL").is_none());
         assert!(r.g.loss_today() > 0.0, "realised loss fed into the daily limit");
         assert!(r.kinds().contains(&"engine_stop_placed".to_string()) && r.kinds().contains(&"engine_position_closed".to_string()));
+    }
+
+    #[test]
+    fn paper_account_without_fill_pushes_never_buys_twice() {
+        // moomoo paper sends no fill pushes: the position only shows up in the broker's position list.
+        let mut r = rig("e9");
+        r.m.set_faults(Faults { no_fill_pushes: true, no_stop_orders: true, ..Faults::default() });
+        r.e.store.offer(&signed(1, "t", vec![rule("bo", Signal::Breakout { lookback: 2 })])).unwrap();
+        for p in [100.0, 100.0, 100.0, 101.0, 104.0] { r.bar(p); }
+        // Many more breakout bars, well past the old 3-bar "fill not in book" timeout.
+        for i in 0..12 { std::thread::sleep(Duration::from_millis(25)); r.bar(105.0 + i as f64); }
+        assert!(matches!(r.phase("bo"), Phase::Long { .. }), "{:?} {:?}", r.phase("bo"), r.kinds());
+        assert_eq!(r.g.book()["US.AAPL"].qty, 2.0, "exactly one entry");
+        assert!(!r.kinds().iter().any(|k| k == "engine_fill_not_in_book"));
+        assert_eq!(r.kinds().iter().filter(|k| *k == "engine_entry").count(), 1, "{:?}", r.kinds());
     }
 
     #[test]

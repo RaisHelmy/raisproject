@@ -129,7 +129,7 @@ fn order_cycle(c: &Config, last: f64, gate: &mut Gate, list: &mut Vec<Value>) {
     let price = ((last * 0.5).max(0.01) * 100.0).round() / 100.0;
     let tag: String = c.name.chars().filter(|ch| ch.is_ascii_alphanumeric()).take(12).collect();
     let cid = new_client_order_id(&format!("chk{tag}"));
-    let req = OrderReq { client_order_id: cid.clone(), symbol: c.check_symbol.clone(), side: Side::Buy, qty: 1.0, price, role: OrderRole::Entry, stop_price: None };
+    let req = OrderReq { client_order_id: cid.clone(), symbol: c.check_symbol.clone(), side: Side::Buy, qty: 1.0, price, role: OrderRole::Entry, stop_price: None, extended: false };
     match gate.submit(req) {
         Ok(_) => item(list, "Place order", "ok", format!("paper limit BUY 1 {} @ {price} via the gate (client id {})", c.check_symbol, &cid[cid.len().saturating_sub(8)..])),
         Err(e) => { item(list, "Place order", if matches!(e, crate::gate::GateError::Halted(_)) { "warn" } else { "fail" }, e.to_string()); return; }

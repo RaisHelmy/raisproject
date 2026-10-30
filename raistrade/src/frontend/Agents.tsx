@@ -124,12 +124,12 @@ export function Events({ id }: { id: number }) {
 
 interface Check { name: string; ok: boolean; level: "ok" | "warn" | "fail" | "info"; detail: string }
 export interface Agent {
-  id: number; name: string; token_hint: string; created_at: number; last_seen: number | null; version: string | null; online: boolean;
+  id: number; name: string; token_hint: string; created_at: number; last_seen: number | null; version: string | null; online: boolean; market?: "US" | "HK";
   safety: { trd_env: string; halted: string | null; opend_state?: string; live_host_allowed?: boolean;
     live?: { host_allowed: boolean; switch: boolean; active: boolean; pending: boolean; unlocked: boolean; error: string | null; limits: { max_order_qty: number; max_order_value: number; max_daily_loss: number; allowed_symbols: string[]; max_orders_per_minute: number } }; degraded?: { since: number; reason: string } | null; events_pending?: number; limits: { max_order_qty: number; max_order_value: number; max_daily_loss: number; allowed_symbols: string[]; max_orders_per_minute: number } } | null;
   host: Record<string, any> | null; opend: { address: string; port_open: boolean; connect_ms: number; running: boolean; process?: string; link?: Record<string, unknown> } | null;
   last_checks: { ok: boolean; fails: number; checks: Check[] } | null; last_checks_at: number | null; pending: number;
-  account_mode: "paper" | "real"; live_enabled: boolean; live_changed_at: number | null;
+  account_mode: "paper" | "real"; live_enabled: boolean; live_changed_at: number | null; paper_pref?: string | null;
   portfolio: { at: number; env?: "paper" | "real"; read_only?: boolean; account: string | null;
     accounts?: { paper: string | null; real: string | null };
     open_orders?: { broker_id: string; client_order_id: string | null; symbol: string; side: string; qty: number; price: number | null; filled: number | null; status: number }[]; currency?: string; cash_by_currency?: { currency: string; cash: number }[]; cash: number | null; total_assets: number | null; unrealised: number; realised_today: number | null; loss_today: number | null;
@@ -188,6 +188,7 @@ function AgentCard({ a, reload }: { a: Agent; reload: () => void }) {
           <button className="btn btn-sm btn-outline-danger" onClick={remove}>✕</button>
         </div>
       </div>
+      <PaperAccountPicker a={a} reload={reload} />
       {h && (
         <div className="agent-host mb-2">
           <span>🖥 {h.hostname}</span><span>{h.os}</span><span>{h.cpus} CPU · load {h.load}</span><span>RAM {h.mem_avail_mb?.toLocaleString()} / {h.mem_total_mb?.toLocaleString()} MB free</span>
@@ -267,6 +268,31 @@ export function Agents() {
 
       {list?.map((a) => <AgentCard key={a.id} a={a} reload={load} />)}
       {list && !list.length && <div className="text-center text-secondary small py-3">No agents yet — add one above.</div>}
+    </div>
+  );
+}
+
+/** Which moomoo paper account the agent trades — e.g. the paper-trading competition account. */
+function PaperAccountPicker({ a, reload }: { a: any; reload: () => void }) {
+  const list: { id: string; masked: string; kind: string; active: boolean }[] = a.opend?.link?.paper_accounts ?? [];
+  const active = list.find((x) => x.active);
+  const set = async (pref: string | null) => {
+    const label = pref === "competition" ? "the paper-trading COMPETITION account" : pref ? `paper account ${list.find((x) => x.id === pref)?.masked ?? pref}` : "the normal paper account (automatic)";
+    if (!confirm(`Trade ${label}?\n\nThe agent reconnects to moomoo within a few seconds. Your robots will pause until you approve on the Sessions page, because positions differ between accounts. Open orders on the old account stay there.`)) return;
+    try { await api(`/api/agents/${a.id}/paper-account`, { body: { pref } }); toast.ok("Switching paper account…"); reload(); } catch (e) { toast.err((e as Error).message); }
+  };
+  const value = a.paper_pref ?? "";
+  return (
+    <div className="d-flex flex-wrap align-items-center gap-2 small mb-2">
+      <span className="text-secondary">Paper account traded:</span>
+      <select className="form-select form-select-sm" style={{ width: "auto" }} value={value} onChange={(e) => set(e.target.value || null)}>
+        <option value="">Automatic (normal stock paper account)</option>
+        <option value="competition">🏆 moomoo paper-trading competition account</option>
+        {list.map((x) => <option key={x.id} value={x.id}>{x.masked} · {x.kind}</option>)}
+      </select>
+      {active ? <span>now: <b>{active.masked}</b> <span className={`badge ${active.kind === "competition" ? "text-bg-warning" : "text-bg-secondary"}`}>{active.kind === "competition" ? "🏆 competition" : active.kind}</span></span>
+        : <span className="text-secondary">(agent hasn't reported its accounts yet — needs agent 1.9.2)</span>}
+      {value === "competition" && active && active.kind !== "competition" && <span className="text-down">⚠ no competition account found in OpenD — still on the normal paper account. Join the competition in the moomoo app, then restart OpenD.</span>}
     </div>
   );
 }

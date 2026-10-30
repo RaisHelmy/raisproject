@@ -1,4 +1,7 @@
-import { AgentAccount, AgentStrip, AgentTicket, SessionMarketBanner, SourceBadge, useSource } from "./source";
+import { MarketClock } from "./marketClock";
+import { AgentWatchlist } from "./AgentWatchlist";
+import { InvestMcp } from "./InvestMcp";
+import { AgentAccount, AgentStrip, AgentTicket, MarketTabs, useAgent, SessionMarketBanner, SourceBadge, useSource } from "./source";
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { Watchlist } from "./Watchlist";
@@ -22,7 +25,7 @@ import { DEMO, TOUR } from "./demo/clock";
 import { Tour } from "./demo/Tour";
 
 type Mode = "STOCK" | "BINARY";
-type Page = "trade" | "quick" | "auto" | "combos" | "activity" | "sessions" | "risk" | "settings";
+type Page = "trade" | "quick" | "auto" | "combos" | "activity" | "sessions" | "risk" | "mcp" | "settings";
 
 function readPref<T extends string>(key: string, fallback: T): T {
   try { return (localStorage.getItem(key) as T) || fallback; } catch { return fallback; }
@@ -109,9 +112,14 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const setPage = (p: Page) => { setPageState(p); writePref("rt.page", p); };
   const setCode = (c: string) => { setCodeState(c); writePref("rt.code", c); };
   const scoped = useScope();
+  // Agent (moomoo) mode picks from real US/MY/HK stocks, including codes typed in that aren't in the simulated universe.
+  const [agentCode, setAgentCode] = useState(() => /^(US|HK|MY)\./.test(code) ? code : "US.TSLA");
   const safeCode = !!BY_CODE[code] && codeShown(code) ? code : codeShown("US.NVDA") ? "US.NVDA" : randomDefault();
   const viewMode: Mode = scoped ? "STOCK" : mode;
   const src = useSource();
+  const agentMarket = useAgent(src.kind === "agent" ? src.id : null)?.market ?? "US";
+  // Switching between the US and HK paper accounts: open a stock of that market.
+  useEffect(() => { if (src.kind === "agent" && !agentCode.startsWith(`${agentMarket}.`)) setAgentCode(agentMarket === "HK" ? "HK.00700" : "US.TSLA"); }, [agentMarket, src.kind]);
 
   return (
     <>
@@ -130,10 +138,13 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
             <button className={page === "activity" ? "active" : ""} onClick={() => setPage("activity")}>🧾 Activity</button>
             <button className={page === "sessions" ? "active" : ""} onClick={() => setPage("sessions")}>🗂 Sessions</button>
             <button className={page === "risk" ? "active" : ""} onClick={() => setPage("risk")}>🛡 Risk</button>
+            <button className={page === "mcp" ? "active" : ""} onClick={() => setPage("mcp")}>🤖 Invest MCP</button>
             <button className={page === "settings" ? "active" : ""} onClick={() => setPage("settings")}>⚙ Settings</button>
           </div>
           <ModeHelp />
+          <MarketTabs />
           <SourceBadge />
+          <MarketClock />
           <div className="ms-auto d-flex align-items-center gap-3">
             {src.kind === "agent" ? <AgentStrip id={src.id} /> : <AccountStrip />}
             <SessionChip onOpen={() => setPage("sessions")} />
@@ -150,7 +161,10 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
       <div className="container-fluid py-3">
         {src.kind === "agent" && ["auto", "quick", "sessions"].includes(page) && <SessionMarketBanner />}
         {page === "trade" && src.kind === "agent" ? (
-          <><AgentTicket id={src.id} code={safeCode} /><AgentAccount id={src.id} /></>
+          <div className="row g-2">
+            <div className="col-lg-3 col-xl-2"><AgentWatchlist code={agentCode} onSelect={setAgentCode} market={agentMarket} /></div>
+            <div className="col-lg-9 col-xl-10"><AgentTicket id={src.id} code={agentCode} /><AgentAccount id={src.id} /></div>
+          </div>
         ) : page === "trade" ? (
           <div className="row g-2">
             <div className="col-lg-3 col-xl-2"><Watchlist code={safeCode} onSelect={setCode} /></div>
@@ -158,7 +172,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
               {viewMode === "STOCK" ? <StockTerminal code={safeCode} /> : <BinaryTerminal code={safeCode} />}
             </div>
           </div>
-        ) : page === "auto" ? <AutoTrade code={safeCode} /> : page === "combos" ? <Combos /> : page === "sessions" ? <Sessions /> : page === "quick" ? <QuickInvest /> : page === "risk" ? <Risk /> : page === "settings" ? <Settings /> : <Activity />}
+        ) : page === "auto" ? <AutoTrade code={safeCode} /> : page === "combos" ? <Combos /> : page === "sessions" ? <Sessions /> : page === "quick" ? <QuickInvest /> : page === "risk" ? <Risk /> : page === "settings" ? <Settings /> : page === "mcp" ? <InvestMcp /> : <Activity />}
       </div>
       <Toaster />
       {TOUR && <Tour />}

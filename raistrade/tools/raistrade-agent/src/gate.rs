@@ -107,6 +107,9 @@ fn is_final(status: &str) -> bool { ["FILLED_ALL", "CANCELLED_ALL", "CANCELLED_P
 
 pub struct Gate {
     cfg: Config, broker: Box<dyn Broker>, path: PathBuf, st: GateState, degraded: Option<String>,
+    /// Last time positions were re-read from the broker (ms). moomoo PAPER accounts send no fill pushes,
+    /// so the book must be refreshed from the broker's position list or bought shares look like 0.
+    book_refreshed: u64,
     /// "SIMULATE" (paper gate) or "REAL" (live gate).
     env: &'static str,
     /// Live gates: the RaisTrade switch, and whether OpenD accepted the trade-password unlock.
@@ -117,7 +120,7 @@ impl Gate {
     /// Opens the gate on the native OpenD client and resyncs orders + positions from the broker.
     /// A failed resync is not fatal (OpenD may be down); it is retried on the next reconnect push.
     pub fn open(cfg: &Config, client: &crate::opend::Client) -> Result<Gate, GateError> {
-        let mut g = Gate::build(cfg, Box::new(native::NativeBroker { c: client.clone(), live: false }), false)?;
+        let mut g = Gate::build(cfg, Box::new(native::NativeBroker { c: client.clone(), live: false, known: None }), false)?;
         let _ = g.pump();
         Ok(g)
     }
@@ -126,7 +129,7 @@ impl Gate {
     /// RaisTrade switch on and a successful unlock. Uses `live_limits` and its own ledger.
     pub fn open_live(cfg: &Config, client: &crate::opend::Client) -> Result<Gate, GateError> {
         cfg.live_allowed().map_err(GateError::Env)?;
-        let mut g = Gate::build(cfg, Box::new(native::NativeBroker { c: client.clone(), live: true }), true)?;
+        let mut g = Gate::build(cfg, Box::new(native::NativeBroker { c: client.clone(), live: true, known: None }), true)?;
         let _ = g.pump();
         Ok(g)
     }
@@ -134,7 +137,7 @@ impl Gate {
     fn build(cfg: &Config, broker: Box<dyn Broker>, live: bool) -> Result<Gate, GateError> {
         let path = cfg.state_dir.join(if live { "gate_live.json" } else { "gate_state.json" });
         let st = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Ok(Gate { cfg: cfg.clone(), broker, path, st, degraded: None, env: if live { REAL } else { PAPER }, switch_on: false, unlocked: false })
+        Ok(Gate { cfg: cfg.clone(), broker, path, st, degraded: None, book_refreshed: 0, env: if live { REAL } else { PAPER }, switch_on: false, unlocked: false })
     }
 
     pub fn is_live(&self) -> bool { self.env == REAL }
@@ -241,7 +244,22 @@ impl Gate {
         Ok(done)
     }
 
+    /// Re-reads positions from the broker into the book, at most once per `min_gap_ms` (one request,
+    /// well inside moomoo's 10-per-30s limit). The broker's position list is the truth.
+    pub fn refresh_book(&mut self, min_gap_ms: u64) -> Result<bool, GateError> {
+        let now = now_ms();
+        if now.saturating_sub(self.book_refreshed) < min_gap_ms { return Ok(false); }
+        self.book_refreshed = now;
+        let positions = self.broker.positions(self.env).map_err(GateError::Broker)?;
+        self.st.book = positions.into_iter().filter(|p| p.qty != 0.0).map(|p| (p.symbol, Book { qty: p.qty, avg: p.cost })).collect();
+        self.st.resync_at = now as f64 / 1000.0;
+        self.save()?;
+        Ok(true)
+    }
+
     pub fn status(&mut self, client_order_id: &str) -> Result<String, GateError> {
+        // Final states are known from order pushes — don't spend the broker's order-list quota on them.
+        if let Some(e) = self.st.ledger.get(client_order_id) { if is_final(&e.status) { return Ok(e.status.clone()); } }
         let b = self.st.ledger.get(client_order_id).and_then(|e| e.broker_id.clone()).ok_or_else(|| GateError::UnknownOrder(client_order_id.into()))?;
         self.broker.status(self.env, &b).map_err(GateError::Broker)
     }
@@ -361,7 +379,7 @@ impl Gate {
             let price = ((if side == Side::Sell { last * 0.99 } else { last * 1.01 }) * 100.0).round() / 100.0;
             let qty = b.qty.abs().min(self.limits().max_order_qty);
             let cid = format!("rt-flat-{tag}-{}", sym.replace('.', ""));
-            out.push(self.submit(OrderReq { client_order_id: cid, symbol: sym, side, qty, price, role: OrderRole::Exit, stop_price: None }));
+            out.push(self.submit(OrderReq { client_order_id: cid, symbol: sym, side, qty, price, role: OrderRole::Exit, stop_price: None, extended: false }));
         }
         out
     }
@@ -379,6 +397,9 @@ impl Gate {
 }
 
 /// New client order ids: agent name + time + counter, unique per agent.
+/// moomoo order status id → name ("FILLED_ALL", "CANCELLED_ALL" …).
+pub fn order_status_name(s: i32) -> &'static str { native::status_name(s) }
+
 pub fn new_client_order_id(prefix: &str) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
@@ -399,7 +420,10 @@ mod native {
     /// Open = waiting submit, submitting, submitted, partly filled.
     const OPEN: [i32; 4] = [1, 2, 5, 10];
 
-    pub(super) struct NativeBroker { pub c: Client, pub live: bool }
+    /// `known`: the broker's remark → order id map, re-read at most every few seconds. moomoo allows 10 order-list
+    /// requests per 30 s; without it a burst of orders (one lookup each) gets refused. Orders we place are added.
+    pub(super) struct NativeBroker { pub c: Client, pub live: bool, pub known: Option<(std::time::Instant, std::collections::HashMap<String, String>)> }
+    const KNOWN_TTL: std::time::Duration = std::time::Duration::from_secs(5);
     fn oid(s: &str) -> Result<u64, String> { s.parse().map_err(|_| format!("bad broker order id {s}")) }
 
     impl NativeBroker {
@@ -426,11 +450,16 @@ mod native {
             let (m, code) = split_code(&o.symbol)?;
             let sec = crate::opend::market_ids(m).map(|x| x.1);
             let (code, side, qty, price, remark) = (code.to_string(), if o.side == Side::Buy { 1 } else { 2 }, o.qty, o.price, o.client_order_id.clone());
+            // Extended hours (US limit orders): fillOutsideRTH + Session_ALL (3) = pre/after-hours and the overnight session.
+            let (fill_outside_rth, session) = if o.extended && o.stop_price.is_none() && m == "US" { (Some(true), Some(3)) } else { (None, None) };
             // Stop orders: OrderType_Stop (10) with the trigger as auxPrice — held at the broker, so they work even if this agent is down.
             let (order_type, price, aux_price) = match o.stop_price { Some(sp) => (10, None, Some(sp)), None => (1, Some(price), None) };
             let s = self.c.order_call::<pb::trd_place_order::Response>(self.cap(), id::TRD_PLACE_ORDER, move |packet_id| pb::trd_place_order::Request { c2s: pb::trd_place_order::C2s {
-                packet_id, header, trd_side: side, order_type, code, qty, price, aux_price, sec_market: sec, remark: Some(remark), ..Default::default() } }.encode_to_vec())?;
-            s.order_id.map(|x| x.to_string()).ok_or_else(|| "no order id returned".into())
+                packet_id, header, trd_side: side, order_type, code, qty, price, aux_price, sec_market: sec, remark: Some(remark), fill_outside_rth, session, ..Default::default() } }.encode_to_vec())?;
+            let id: String = s.order_id.map(|x| x.to_string()).ok_or_else(|| "no order id returned".to_string())?;
+            // Our own new order is known without re-reading the order list.
+            if let Some((_, m)) = self.known.as_mut() { m.insert(o.client_order_id.clone(), id.clone()); }
+            Ok(id)
         }
         fn modify(&mut self, env: &str, id: &str, qty: f64, price: f64) -> Result<(), String> { self.env_ok(env)?; self.modify_op(id, 1, Some(qty), Some(price)) }
         fn cancel(&mut self, env: &str, id: &str) -> Result<(), String> { self.env_ok(env)?; self.modify_op(id, 2, Some(0.0), Some(0.0)) }
@@ -440,7 +469,11 @@ mod native {
         }
         fn find_by_client_id(&mut self, env: &str, cid: &str) -> Result<Option<String>, String> {
             self.env_ok(env)?;
-            Ok(self.list(&[], &[])?.iter().find(|o| o.remark.as_deref() == Some(cid)).map(|o| o.order_id.to_string()))
+            if !matches!(&self.known, Some((at, _)) if at.elapsed() < KNOWN_TTL) {
+                let map = self.list(&[], &[])?.iter().filter_map(|o| o.remark.clone().filter(|r| !r.is_empty()).map(|r| (r, o.order_id.to_string()))).collect();
+                self.known = Some((std::time::Instant::now(), map));
+            }
+            Ok(self.known.as_ref().and_then(|(_, m)| m.get(cid).cloned()))
         }
         fn open_orders(&mut self, env: &str) -> Result<Vec<String>, String> { self.env_ok(env)?; Ok(self.list(&[], &OPEN)?.iter().map(|o| o.order_id.to_string()).collect()) }
         fn orders(&mut self, env: &str) -> Result<Vec<BrokerOrder>, String> { self.env_ok(env)?; Ok(self.list(&[], &[])?.iter().map(|o| self.to_order(o)).collect()) }
@@ -505,7 +538,7 @@ mod tests {
         let calls = Rc::new(RefCell::new(Calls::default()));
         (Gate::build(&test_config(d.clone()), Box::new(Mock(calls.clone())), false).unwrap(), calls, d)
     }
-    fn o(cid: &str, sym: &str, qty: f64, price: f64) -> OrderReq { OrderReq { client_order_id: cid.into(), symbol: sym.into(), side: Side::Buy, qty, price, role: OrderRole::Entry, stop_price: None } }
+    fn o(cid: &str, sym: &str, qty: f64, price: f64) -> OrderReq { OrderReq { client_order_id: cid.into(), symbol: sym.into(), side: Side::Buy, qty, price, role: OrderRole::Entry, stop_price: None, extended: false } }
 
     #[test]
     fn valid_order_reaches_the_broker_in_simulate() {
@@ -876,7 +909,7 @@ mod tests {
             let cid = new_client_order_id("realstop");
             let mut lim = cfg.clone(); lim.limits.max_order_value = sp * 2.0;
             g.cfg = lim;
-            let a = g.submit(OrderReq { client_order_id: cid.clone(), symbol: "US.AAPL".into(), side: Side::Buy, qty: 1.0, price: sp, role: OrderRole::ProtectiveStop, stop_price: Some(sp) });
+            let a = g.submit(OrderReq { client_order_id: cid.clone(), symbol: "US.AAPL".into(), side: Side::Buy, qty: 1.0, price: sp, role: OrderRole::ProtectiveStop, stop_price: Some(sp), extended: false });
             eprintln!("stop order: {a:?}");
             // moomoo paper accounts refuse stop orders; the engine then falls back to an agent-side stop.
             if let Err(GateError::Broker(e)) = &a { assert!(e.contains("not support"), "{e}"); return; }
@@ -897,7 +930,7 @@ mod tests {
         use crate::events::EventLog;
 
         fn kinds(ev: &EventLog) -> Vec<String> { ev.pending(1000).into_iter().map(|e| e.kind).collect() }
-        fn role(cid: &str, side: Side, price: f64, r: OrderRole) -> OrderReq { OrderReq { client_order_id: cid.into(), symbol: "US.AAPL".into(), side, qty: 1.0, price, role: r, stop_price: None } }
+        fn role(cid: &str, side: Side, price: f64, r: OrderRole) -> OrderReq { OrderReq { client_order_id: cid.into(), symbol: "US.AAPL".into(), side, qty: 1.0, price, role: r, stop_price: None, extended: false } }
 
         #[test]
         fn saas_timeout_degrades_cancels_entries_keeps_stops_then_recovers() {

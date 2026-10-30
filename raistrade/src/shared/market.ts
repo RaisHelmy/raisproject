@@ -42,12 +42,55 @@ export const INSTRUMENTS: Instrument[] = [
 
 function hashUnit(s: string, salt: number) { let x = 2166136261 ^ salt; for (let i = 0; i < s.length; i++) x = Math.imul(x ^ s.charCodeAt(i), 16777619); return (x >>> 0) / 4294967296; }
 
+const HK_LIQUID: [string, string, number, number][] = [
+  ["03690", "Meituan-W", 100, 75.7],
+  ["01810", "Xiaomi-W", 200, 26.66],
+  ["00005", "Hsbc Holdings", 400, 149.7],
+  ["00939", "Ccb", 1000, 9.865],
+  ["01299", "Aia", 200, 73.3],
+  ["00941", "China Mobile", 500, 80.95],
+  ["00388", "Hkex", 100, 374.6],
+  ["02318", "Ping An", 500, 50.05],
+  ["01211", "Byd Company", 100, 73.75],
+  ["09618", "Jd-Sw", 50, 106.1],
+  ["09999", "Ntes", 100, 197.7],
+  ["01024", "Kuaishou-W", 100, 29.3],
+  ["00883", "Cnooc", 1000, 23.96],
+  ["00857", "Petrochina", 2000, 9.995],
+  ["01398", "Icbc", 1000, 7.59],
+  ["03988", "Bank Of China", 1000, 6.14],
+  ["02020", "Anta Sports", 200, 77.95],
+  ["00027", "Galaxy Ent", 1000, 33.54],
+  ["00001", "Ckh Holdings", 500, 65.9],
+  ["00016", "Shk Ppt", 500, 107.2],
+  ["00002", "Clp Holdings", 500, 77.15],
+  ["00003", "Hk & China Gas", 1000, 7.215],
+  ["00066", "Mtr Corporation", 500, 32.38],
+  ["00669", "Techtronic-100", 100, 130.8],
+  ["02269", "Wuxi Bio", 500, 48.2],
+  ["01093", "Cspc Pharma", 2000, 8.88],
+  ["00981", "Smic", 500, 52.4],
+  ["02382", "Sunny Optical", 100, 57.7],
+  ["09888", "Bidu-W", 50, 79.45],
+  ["09961", "Trip.Com-S", 50, 315.0],
+  ["02800", "Tracker Fund Of Hong Kong", 500, 24.82],
+  ["03033", "Csop Hang Seng Tech Index Etf", 200, 4.028],
+  ["00175", "Geely Auto", 1000, 15.01],
+  ["02015", "Li Auto-W", 100, 44.76],
+  ["09868", "Xpeng-W", 100, 37.46],
+  ["06690", "Haier Smarthome", 200, 20.12],
+  ["01177", "Sbp Group", 1000, 5.25],
+  ["00011", "Unknown Stock.", 0, 0.0],
+];
+
 /** 989 more real-world names (SC Shariah list + Musaffa-screened US stocks) with SIMULATED prices. */
 export const EXTENDED: Instrument[] = [
   ...BURSA_SHARIAH.map(([c, name, board]) => {
     const h = hashUnit(c, 1), base = Math.exp(Math.log(0.08) + h * (Math.log(12) - Math.log(0.08)));
     return { code: `MY.${c}`, name, cls: "stock" as AssetClass, base: +base.toFixed(3), vol: 0.03 + hashUnit(c, 2) * 0.04, decimals: 3, payout: 0.8, lot: 100, ext: true, board };
   }),
+  // Liquid Hong Kong stocks/ETFs: real board lots; base = last price (HKD) from moomoo on 19 Oct 2026.
+  ...HK_LIQUID.map(([c, name, lot, base]) => ({ code: `HK.${c}`, name, cls: "stock" as AssetClass, base, vol: 0.03 + hashUnit(c, 2) * 0.03, decimals: base < 10 ? 3 : 2, payout: 0.82, lot, ext: true, board: "HK" })),
   ...US_SCREENED.map(([t, name]) => {
     const h = hashUnit(t, 1), base = Math.exp(Math.log(15) + h * (Math.log(600) - Math.log(15)));
     return { code: `US.${t}`, name, cls: "stock" as AssetClass, base: +base.toFixed(2), vol: 0.03 + hashUnit(t, 2) * 0.04, decimals: 2, payout: 0.82, lot: 1, ext: true, board: "US" };

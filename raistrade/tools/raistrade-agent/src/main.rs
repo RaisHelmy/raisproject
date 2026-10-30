@@ -39,6 +39,19 @@ const SERVICE_USER: &str = "raistrade";
 fn die(msg: &str) -> ! { eprintln!("✕ {msg}"); std::process::exit(1) }
 fn config_path() -> String { env::var("RAISTRADE_AGENT_CONFIG").unwrap_or_else(|_| config::DEFAULT_PATH.into()) }
 fn load() -> Config { Config::load(&config_path()).unwrap_or_else(|e| die(&e)) }
+/// Extra agent instances (e.g. `--instance hk --market HK`) run as their own service with their own config/state,
+/// so one host can trade several moomoo paper accounts (US + HK) side by side.
+fn instance_arg(args: &[String]) -> Option<String> {
+    arg(args, "--instance").map(|i| i.to_lowercase()).filter(|i| !i.is_empty() && i.len() <= 12 && i.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+/// All installed agent services (main + instances).
+fn units() -> Vec<String> {
+    let mut v = vec!["raistrade-agent".to_string()];
+    if let Ok(d) = fs::read_dir("/etc/systemd/system") { for e in d.flatten() { let n = e.file_name().to_string_lossy().to_string(); if let Some(u) = n.strip_prefix("raistrade-agent-").and_then(|x| x.strip_suffix(".service")) { v.push(format!("raistrade-agent-{u}")); } } }
+    v
+}
+fn restart_all() { for u in units() { systemctl(&["restart", &u]); } }
+
 fn arg(args: &[String], k: &str) -> Option<String> { args.iter().position(|a| a == k).and_then(|i| args.get(i + 1).cloned()) }
 fn systemctl(a: &[&str]) -> bool { Command::new("systemctl").args(a).status().map(|s| s.success()).unwrap_or(false) }
 fn user_exists(u: &str) -> bool { Command::new("id").arg("-u").arg(u).output().map(|o| o.status.success()).unwrap_or(false) }
@@ -61,7 +74,7 @@ fn heartbeat(c: &Config, client: Option<&opend::Client>, extra: Value) -> Result
     let o = client.map(|cl| checks::opend_link(c, cl)).unwrap_or_else(|| checks::opend_status(c));
     let mut safety = checks::safety(c);
     if let (Some(s), Some(x)) = (safety.as_object_mut(), extra.as_object()) { for (k, v) in x { s.insert(k.clone(), v.clone()); } }
-    post(c, "/agent/v1/heartbeat", json!({ "version": VERSION, "name": c.name, "host": checks::host_info(), "opend": o, "safety": safety }))
+    post(c, "/agent/v1/heartbeat", json!({ "version": VERSION, "name": c.name, "market": c.market, "host": checks::host_info(), "opend": o, "safety": safety }))
 }
 
 fn handle(c: &Config, client: &opend::Client, gate: &mut Option<gate::Gate>, seen: &mut commands::SeenStore, ev: &mut events::EventLog, raw: &Value) {
@@ -73,7 +86,7 @@ fn handle(c: &Config, client: &opend::Client, gate: &mut Option<gate::Gate>, see
             Some("checks") => { let r = checks::checks(c, client, gate.as_mut()); (r["ok"].as_bool().unwrap_or(false), r) }
             Some("host") => (true, json!({ "host": checks::host_info(), "opend": checks::opend_link(c, client), "safety": checks::safety(c) })),
             // Manual orders from the RaisTrade ticket: PAPER account only, through the order gate (halt, limits, idempotency).
-            Some("order") => manual_order(gate.as_mut(), cmd.params.as_ref()),
+            Some("order") => manual_order(gate.as_mut(), client, cmd.params.as_ref()),
             Some("cancel") => manual_cancel(gate.as_mut(), cmd.params.as_ref()),
             Some("quote") => match cmd.params.as_ref().and_then(|p| p["symbol"].as_str()) {
                 Some(sym) => match client.last_price(sym) { Ok(px) => (true, json!({ "symbol": sym, "last": px })), Err(e) => (false, json!({ "error": e })) },
@@ -90,23 +103,29 @@ fn handle(c: &Config, client: &opend::Client, gate: &mut Option<gate::Gate>, see
 }
 
 /// Places a manual order on the PAPER account. The ticket can't choose the account: manual orders never go real.
-fn manual_order(gate: Option<&mut gate::Gate>, p: Option<&Value>) -> (bool, Value) {
+fn manual_order(gate: Option<&mut gate::Gate>, client: &opend::Client, p: Option<&Value>) -> (bool, Value) {
     let Some(g) = gate else { return (false, json!({ "error": "paper order gate unavailable" })) };
     let p = p.cloned().unwrap_or(Value::Null);
     let sym = p["symbol"].as_str().unwrap_or("").to_string();
     let side = match p["side"].as_str() { Some("BUY") => limits::Side::Buy, Some("SELL") => limits::Side::Sell, _ => return (false, json!({ "error": "side must be BUY or SELL" })) };
-    let (qty, price) = (p["qty"].as_f64().unwrap_or(0.0), p["price"].as_f64().unwrap_or(0.0));
+    let (mut qty, price) = (p["qty"].as_f64().unwrap_or(0.0), p["price"].as_f64().unwrap_or(0.0));
+    // Hong Kong trades in whole board lots (e.g. 100 or 400 shares): round down, but at least one lot.
+    if sym.starts_with("HK.") && qty > 0.0 {
+        match client.lot_size(&sym) { Ok(lot) if lot > 0 => qty = ((qty / lot as f64).floor() as i64).max(1) as f64 * lot as f64, _ => return (false, json!({ "error": format!("board lot for {sym} unknown — try again") })) }
+    }
     let positive = |x: f64| x.is_finite() && x > 0.0;
     if opend::split_code(&sym).is_err() || !positive(qty) || !positive(price) { return (false, json!({ "error": "need symbol like US.F, qty > 0 and a limit price > 0" })); }
     let role = if side == limits::Side::Buy { limits::OrderRole::Entry } else { limits::OrderRole::Exit };
     // RaisTrade robots pass their own id ("rt-r<rule>-<n>") so fills map back to the robot; otherwise generate one.
     let cid = p["client_order_id"].as_str().filter(|c| c.starts_with("rt-") && c.len() <= 48 && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-'))
         .map(String::from).unwrap_or_else(|| gate::new_client_order_id("man"));
-    let req = limits::OrderReq { client_order_id: cid, symbol: sym.clone(), side, qty, price, role, stop_price: None };
+    let extended = p["extended"].as_bool().unwrap_or(false) && sym.starts_with("US.");
+    let req = limits::OrderReq { client_order_id: cid, symbol: sym.clone(), side, qty, price, role, stop_price: None, extended };
     match g.submit(req) {
         Ok(a) => {
-            let status = g.status(&a.client_order_id).unwrap_or_else(|_| "SUBMITTED".into());
-            (true, json!({ "account": "paper", "client_order_id": a.client_order_id, "broker_id": a.broker_id, "symbol": sym, "side": p["side"], "qty": qty, "price": price, "status": status }))
+            // Status comes from order pushes (ledger); asking the broker here would spend order-list quota.
+            let status = g.order_state(&a.client_order_id).map(|x| x.0).filter(|s| s != "PLACED").unwrap_or_else(|| "SUBMITTED".into());
+            (true, json!({ "account": "paper", "client_order_id": a.client_order_id, "broker_id": a.broker_id, "symbol": sym, "side": p["side"], "qty": qty, "price": price, "extended": extended, "status": status }))
         }
         Err(e) => (false, json!({ "account": "paper", "error": e.to_string() })),
     }
@@ -134,6 +153,8 @@ fn run() {
     let mut engine = strategy::Engine::open(&c.state_dir, sign::BUNDLE_KEY, &c.name);
     let started = util::now_ms();
     let (mut portfolio, mut portfolio_at) = (Value::Null, 0u64);
+    // All OpenD accounts with balances + the viewed account's order history (incl. orders placed outside RaisTrade).
+    let (mut extras, mut extras_at) = (json!({}), 0u64);
     // Which account RaisTrade wants to *see* (read-only): "paper" (default) or "real". Orders are always paper.
     let mut view_real = false;
     let mut last_want: Option<bool> = None;
@@ -159,10 +180,13 @@ fn run() {
             let market_open = client.global_state().ok().map(|s| market_open(s.market_us));
             engine.tick(util::now_ms(), g, &mut |sym| client.last_price(sym), market_open, &mut ev);
         }
-        // Fills / positions / P&L for RaisTrade, refreshed every 30 s.
-        if util::now_ms().saturating_sub(portfolio_at) >= 30_000 && opend == degraded::OpendState::Ok {
+        // Fills / positions / cash from moomoo every 10 s (well inside OpenD's 10-per-30 s limits);
+        // between those, prices are refreshed every 2 s (see the sleep loop below).
+        if util::now_ms().saturating_sub(portfolio_at) >= 10_000 && opend == degraded::OpendState::Ok {
             portfolio = portfolio_snapshot(&client, gate.as_ref(), view_real);
             portfolio_at = util::now_ms();
+            if portfolio_at.saturating_sub(extras_at) >= 30_000 { extras = account_extras(&client, view_real); extras_at = portfolio_at; }
+            if let (Some(p), Some(x)) = (portfolio.as_object_mut(), extras.as_object()) { for (k, v) in x { p.insert(k.clone(), v.clone()); } }
         }
         let metrics = json!({ "uptime_s": (util::now_ms() - started) / 1000, "rss_kb": rss_kb(), "loop_ms": t0.elapsed().as_millis() as u64,
             "working_orders": gate.as_ref().map(|g| g.working_orders()), "events_pending": ev.pending_count() });
@@ -174,6 +198,9 @@ fn run() {
                 // Switch only when two heartbeats agree (a briefly stale read must not flip the view back and forth).
                 live.switch = r["live"] == true;
                 feed.set_want(&r["market_data"]);
+                // Paper account picked in RaisTrade (e.g. the moomoo paper-trading competition account).
+                let pref = r["paper_account"].as_str().filter(|p| *p == "competition" || p.chars().all(|c| c.is_ascii_digit())).map(String::from);
+                if client.set_paper_pref(pref.clone()) { let _ = ev.append("paper_account_switch", json!({ "to": pref.as_deref().unwrap_or("auto") })); }
                 let bars = feed.tick(&client, util::now_ms());
                 if !bars.is_empty() { if let Err(e) = post(&c, "/agent/v1/candles", json!({ "items": bars })) { eprintln!("candles upload: {e}"); } }
                 let want_real = r["account"] == "real";
@@ -208,7 +235,15 @@ fn run() {
         }
         // Liveness for `update` (release rollback watches this).
         let _ = util::write_private(&c.state_dir.join("health.json"), json!({ "version": VERSION, "at": util::now_ms(), "heartbeat_ok": saas_ok, "opend": opend }).to_string().as_bytes());
-        thread::sleep(Duration::from_secs(wait));
+        // Until the next heartbeat: re-price the holdings every 2 s and push the net asset value to RaisTrade.
+        let until = t0 + Duration::from_secs(wait);
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() { break; }
+            thread::sleep(left.min(Duration::from_secs(2)));
+            if std::time::Instant::now() >= until || !saas_ok || degraded::OpendState::from_client(&client) != degraded::OpendState::Ok { continue; }
+            if reprice(&client, &mut portfolio) { if let Err(e) = post(&c, "/agent/v1/portfolio", json!({ "portfolio": portfolio })) { eprintln!("portfolio push: {e}"); } }
+        }
     }
 }
 
@@ -339,12 +374,64 @@ fn portfolio_snapshot(client: &opend::Client, gate: Option<&gate::Gate>, real: b
         "realised_today": if real { None } else { gate.map(|g| g.realised_today()) }, "loss_today": if real { None } else { gate.map(|g| g.loss_today()) } })
 }
 
+/// Who placed a moomoo order, from the remark RaisTrade/the agent writes on its orders.
+fn order_source(remark: &str) -> &'static str {
+    if remark.starts_with("rt-r") && remark[4..].starts_with(|c: char| c.is_ascii_digit()) { "RaisTrade robot" }
+    else if remark.starts_with("rt-c_") || remark.starts_with("rt-bo") { "agent strategy bundle" }
+    else if remark.starts_with("rt-man") { "RaisTrade ticket" }
+    else if remark.starts_with("rt-") { "RaisTrade agent" }
+    else { "moomoo app / other" }
+}
+
+/// Every OpenD account with its balance, and the last 7 days of orders on the viewed account.
+fn account_extras(client: &opend::Client, real: bool) -> Value {
+    let accounts = client.account_overview().unwrap_or_default();
+    let now = util::now_ms();
+    // Broker-local (New York) time; −5 h is never later than EDT/EST, so the window always covers 7 days.
+    let (begin, end) = (util::fmt_time(now.saturating_sub(7 * 86_400_000), -5), util::fmt_time(now + 86_400_000, -4));
+    let history: Vec<Value> = client.read_header(real).and_then(|h| client.history_orders(h, begin, end)).map(|list| {
+        let mut v: Vec<_> = list.iter().map(|o| { let remark = o.remark.clone().unwrap_or_default(); json!({
+            "time": o.create_time, "ts": o.create_timestamp, "symbol": opend::full_code(o.sec_market, &o.code, client.market()), "side": if o.trd_side == 1 { "BUY" } else { "SELL" },
+            "qty": o.qty, "price": o.price, "status": gate::order_status_name(o.order_status), "filled": o.fill_qty, "avg": o.fill_avg_price,
+            "broker_id": o.order_id.to_string(), "remark": remark, "source": order_source(&remark) }) }).collect();
+        v.sort_by(|a, b| b["ts"].as_f64().partial_cmp(&a["ts"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+        v.truncate(150); v
+    }).unwrap_or_default();
+    json!({ "all_accounts": accounts, "history": history, "history_at": now })
+}
+
+/// Marks the last moomoo snapshot to market with fresh prices: value, unrealised P/L, market value and
+/// total assets (= cash + positions, how moomoo computes it for a stock account). Paper (USD) only.
+fn reprice(client: &opend::Client, p: &mut Value) -> bool {
+    if p["env"] != "paper" || p["error"].is_string() || !p["cash"].is_number() { return false; }
+    let syms: Vec<String> = p["positions"].as_array().map(|a| a.iter().filter_map(|x| x["symbol"].as_str().map(String::from)).collect()).unwrap_or_default();
+    if syms.is_empty() { return false; }
+    let Ok(px) = client.last_prices(&syms) else { return false };
+    let (mut mv, mut unreal) = (0.0, 0.0);
+    if let Some(list) = p["positions"].as_array_mut() {
+        for x in list {
+            let (qty, cost) = (x["qty"].as_f64().unwrap_or(0.0), x["cost"].as_f64().unwrap_or(0.0));
+            if let Some(&price) = x["symbol"].as_str().and_then(|s| px.get(s)) {
+                x["price"] = json!(price); x["value"] = json!(qty * price);
+                if cost > 0.0 { x["unrealised"] = json!((price - cost) * qty); }
+            }
+            mv += x["value"].as_f64().unwrap_or(0.0); unreal += x["unrealised"].as_f64().unwrap_or(0.0);
+        }
+    }
+    let cash = p["cash"].as_f64().unwrap_or(0.0);
+    p["market_value"] = json!(mv); p["total_assets"] = json!(cash + mv); p["unrealised"] = json!(unreal);
+    p["priced_at"] = json!(util::now_ms());
+    true
+}
+
 fn ver(v: &str) -> Vec<u64> { v.split('.').map(|x| x.parse().unwrap_or(0)).collect() }
 
 fn connect(args: &[String]) {
     let server = arg(args, "--server").unwrap_or_else(|| "https://raistrade.raishelmy.uk".into());
     let token = arg(args, "--token").unwrap_or_else(|| die("--token is required (copy it from RaisTrade ⚙ Settings → OpenD agents)"));
     let name = arg(args, "--name").unwrap_or_else(|| fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string());
+    let inst = instance_arg(args);
+    if let Some(i) = &inst { env::set_var("RAISTRADE_AGENT_CONFIG", format!("{CONFIG_DIR}/{i}.json")); }
     let (host, port) = arg(args, "--opend").and_then(|v| v.rsplit_once(':').map(|(h, p)| (h.to_string(), p.parse().unwrap_or(11111)))).unwrap_or(("127.0.0.1".into(), 11111));
     // Build from defaults (simulate env, default limits) and keep any existing limits/env the operator set.
     let mut c: Config = serde_json::from_value(json!({ "server": server, "token": token, "name": name })).unwrap_or_else(|e| die(&e.to_string()));
@@ -352,6 +439,12 @@ fn connect(args: &[String]) {
     c.opend_host = host; c.opend_port = port;
     if let Some(f) = arg(args, "--firm") { c.firm = f; }
     if let Some(m) = arg(args, "--market") { c.market = m; }
+    if let Some(i) = &inst {
+        // Own state, and its own (absent) real-trading permission: an instance never inherits allow-live.
+        c.state_dir = std::path::PathBuf::from(format!("/var/lib/raistrade-agent-{i}"));
+        c.live_confirm_file = std::path::PathBuf::from(format!("{CONFIG_DIR}/{i}.LIVE_CONFIRMED"));
+        c.trade_pwd_file = std::path::PathBuf::from(format!("{CONFIG_DIR}/{i}.trade_pwd.md5"));
+    }
     println!("→ Contacting {} …", c.server);
     heartbeat(&c, None, json!({})).unwrap_or_else(|e| die(&format!("RaisTrade refused the agent: {e}")));
     let data = serde_json::to_vec_pretty(&c).unwrap_or_else(|e| die(&e.to_string()));
@@ -363,12 +456,17 @@ fn connect(args: &[String]) {
         let _ = Command::new("chmod").args(["750", CONFIG_DIR]).status();
     }
     let user = if svc_user { SERVICE_USER } else { "root" };
-    let unit = format!("[Unit]\nDescription=RaisTrade moomoo OpenD agent\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={BIN} run\nRestart=always\nRestartSec=5\nUser={user}\nGroup={user}\nStateDirectory=raistrade-agent\nStateDirectoryMode=0700\nNoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadOnlyPaths={CONFIG_DIR}\n\n[Install]\nWantedBy=multi-user.target\n");
-    fs::write(UNIT, unit).unwrap_or_else(|e| die(&format!("cannot write systemd unit: {e}")));
+    let (svc, state, envline) = match &inst {
+        Some(i) => (format!("raistrade-agent-{i}"), format!("raistrade-agent-{i}"), format!("Environment=RAISTRADE_AGENT_CONFIG={CONFIG_DIR}/{i}.json\n")),
+        None => ("raistrade-agent".to_string(), "raistrade-agent".to_string(), String::new()),
+    };
+    let unit = format!("[Unit]\nDescription=RaisTrade moomoo OpenD agent ({svc}, {})\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\n{envline}ExecStart={BIN} run\nRestart=always\nRestartSec=5\nUser={user}\nGroup={user}\nStateDirectory={state}\nStateDirectoryMode=0700\nNoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadOnlyPaths={CONFIG_DIR}\n\n[Install]\nWantedBy=multi-user.target\n", c.market);
+    let unit_path = if inst.is_some() { format!("/etc/systemd/system/{svc}.service") } else { UNIT.to_string() };
+    fs::write(&unit_path, unit).unwrap_or_else(|e| die(&format!("cannot write systemd unit: {e}")));
     systemctl(&["daemon-reload"]);
-    if !systemctl(&["enable", "--now", "raistrade-agent"]) { systemctl(&["restart", "raistrade-agent"]); }
-    systemctl(&["restart", "raistrade-agent"]);
-    println!("✓ Connected as \"{}\" — running as user `{user}` (systemctl status raistrade-agent).", c.name);
+    if !systemctl(&["enable", "--now", &svc]) { systemctl(&["restart", &svc]); }
+    systemctl(&["restart", &svc]);
+    println!("✓ Connected as \"{}\" ({} market) — running as user `{user}` (systemctl status {svc}).", c.name, c.market);
     println!("  Trading environment: simulate. Limits: {CONFIG_DIR}/config.json → \"limits\".");
     if !svc_user { println!("  ! Service user `{SERVICE_USER}` not found — re-run the installer to create it."); }
 }
@@ -393,7 +491,7 @@ fn update() {
     let _ = fs::copy(BIN, format!("{BIN}.prev")); // previous binary kept for manual rollback
     fs::rename(&tmp, BIN).unwrap_or_else(|e| die(&e.to_string()));
     let t0 = util::now_ms();
-    systemctl(&["restart", "raistrade-agent"]);
+    restart_all();
     println!("→ Installed {latest}; waiting for it to report healthy …");
     // Automatic rollback: the new release must start, reach RaisTrade and write health within 90 s.
     let health = c.state_dir.join("health.json");
@@ -408,7 +506,7 @@ fn update() {
     eprintln!("✕ {latest} did not become healthy — rolling back to {VERSION}.");
     let _ = fs::copy(format!("{BIN}.prev"), BIN);
     let _ = Command::new("chmod").args(["755", BIN]).status();
-    systemctl(&["restart", "raistrade-agent"]);
+    restart_all();
     die(&format!("rolled back to {VERSION}"));
 }
 

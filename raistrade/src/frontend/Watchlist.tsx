@@ -82,7 +82,7 @@ export function Watchlist({ code, onSelect }: { code: string; onSelect: (c: stri
           {!usOnly() && <button className={`chip ${bursa ? "active" : ""}`} title="All Bursa Malaysia stocks on the SC Shariah list" onClick={() => setBursa((b) => !b)}>🇲🇾 Bursa</button>}
         </div>
         <div className="small text-secondary mt-1" style={{ fontSize: ".7rem" }}>
-          {wide ? `${all.length.toLocaleString()} match${all.length === 1 ? "" : "es"}${all.length > list.length ? ` · showing ${list.length}, refine search` : ""}` : `${list.length} core markets · search ${UNIVERSE.length.toLocaleString()} assets`}
+          🕹 simulated prices · {wide ? `${all.length.toLocaleString()} match${all.length === 1 ? "" : "es"}${all.length > list.length ? ` · showing ${list.length}, refine search` : ""}` : `${list.length} core markets · search ${UNIVERSE.length.toLocaleString()} assets`}
         </div>
       </div>
       <div className="watchlist">

@@ -80,7 +80,9 @@ export async function runAgentRule(db: D1Database, r: RuleRow, agentId: number, 
   if (!claim.meta.changes) return;
 
   const sig = tpl.prepare(closed, JSON.parse(r.params))(closed.length - 1, { posQty: r.pos_qty, entryPrice: r.entry_price, refPrice: r.ref_price });
-  if (sig === "BUY" && (r.pos_qty === 0 || r.template === "dca")) await sendOrder(db, r, agentId, "BUY", realQty(r, last), last * 1.003, `${tpl.name} signal`, now);
+  // Guardian robots only manage an adopted position: they never buy, and retire once it is sold.
+  if ((r as any).exit_only && r.pos_qty <= 0) { await db.prepare("UPDATE rules SET status='STOPPED', stop_reason='Guardian: position sold', updated_at=? WHERE id=?").bind(now, r.id).run(); return; }
+  if (sig === "BUY" && !(r as any).exit_only && (r.pos_qty === 0 || r.template === "dca")) await sendOrder(db, r, agentId, "BUY", realQty(r, last), last * 1.003, `${tpl.name} signal`, now);
   else if (sig === "SELL" && r.pos_qty > 0 && r.template !== "dca") await sendOrder(db, r, agentId, "SELL", r.pos_qty, last * 0.997, `${tpl.name} exit signal`, now);
 }
 

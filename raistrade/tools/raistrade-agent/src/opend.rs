@@ -87,10 +87,23 @@ pub struct Status {
     pub account_error: Option<String>,
     /// Masked real account, if OpenD has one for this market (read-only use).
     pub real_account: Option<String>,
+    /// Every paper account OpenD offers for this market (incl. moomoo paper-trading competition accounts).
+    pub paper_accounts: Vec<PaperAcc>,
+    /// Which paper account the user picked in RaisTrade: "competition", an account id, or None = automatic.
+    pub paper_pref: Option<String>,
+    #[serde(skip)] reconnect: bool,
+    #[serde(skip)] real_display: Option<String>,
     #[serde(skip)] pub acc_id: Option<u64>,
     #[serde(skip)] pub real_acc_id: Option<u64>,
     #[serde(skip)] pub user_id: u64,
     #[serde(skip)] first_attempt_done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PaperAcc { pub id: String, pub masked: String, pub kind: &'static str, pub active: bool, pub competition: Option<String> }
+
+fn sim_kind(t: Option<i32>) -> &'static str {
+    match t { Some(1) => "stock", Some(2) => "option", Some(3) => "futures", Some(4) => "stock+option", Some(5) => "competition", _ => "unknown" }
 }
 
 #[derive(Debug, Clone)]
@@ -136,6 +149,11 @@ impl Client {
         let until = Instant::now() + c.opts.connect_timeout + c.opts.request_timeout;
         while Instant::now() < until && !c.shared.st(|s| s.connected || s.first_attempt_done) { std::thread::sleep(Duration::from_millis(10)); }
         c
+    }
+    /// Chooses the paper account ("competition", an account id, or None = automatic). Returns true when it
+    /// changed — the session then reconnects and re-selects the account.
+    pub fn set_paper_pref(&self, pref: Option<String>) -> bool {
+        self.shared.st(|s| { if s.paper_pref == pref { return false; } s.paper_pref = pref; s.reconnect = true; true })
     }
     pub fn from_config(c: &Config) -> Client { Client::start(Opts::from_config(c)) }
 
@@ -234,6 +252,25 @@ impl Client {
         s.snapshot_list.first().map(|x| x.basic.cur_price).ok_or_else(|| format!("no snapshot for {code}"))
     }
 
+    /// Board lot (shares per lot) from the security snapshot.
+    pub fn lot_size(&self, code: &str) -> Result<i32, String> {
+        let (m, c) = split_code(code)?;
+        let req = pb::qot_get_security_snapshot::Request { c2s: pb::qot_get_security_snapshot::C2s {
+            security_list: vec![pb::qot_common::Security { market: market_ids(m).map(|x| x.0).unwrap_or(0), code: c.into() }], header: None } };
+        let s = self.call::<pb::qot_get_security_snapshot::Response>(id::QOT_GET_SECURITY_SNAPSHOT, req.encode_to_vec())?;
+        s.snapshot_list.first().map(|x| x.basic.lot_size).ok_or_else(|| format!("no snapshot for {code}"))
+    }
+
+    /// Last prices for many symbols in one request (Qot_GetSecuritySnapshot takes up to 400).
+    pub fn last_prices(&self, codes: &[String]) -> Result<std::collections::HashMap<String, f64>, String> {
+        let mut list = vec![];
+        for c in codes.iter().take(400) { let (m, code) = split_code(c)?; list.push(pb::qot_common::Security { market: market_ids(m).map(|x| x.0).unwrap_or(0), code: code.into() }); }
+        if list.is_empty() { return Ok(Default::default()); }
+        let req = pb::qot_get_security_snapshot::Request { c2s: pb::qot_get_security_snapshot::C2s { security_list: list, header: None } };
+        let s = self.call::<pb::qot_get_security_snapshot::Response>(id::QOT_GET_SECURITY_SNAPSHOT, req.encode_to_vec())?;
+        Ok(s.snapshot_list.iter().filter(|x| x.basic.cur_price > 0.0).map(|x| (full_code(Some(x.basic.security.market), &x.basic.security.code, &self.opts.market), x.basic.cur_price)).collect())
+    }
+
     /// Subscribes K-lines (needed before `klines`). `sub_types` are Qot_Common.SubType ids.
     pub fn subscribe(&self, codes: &[String], sub_types: &[i32]) -> Result<(), String> {
         let mut list = vec![];
@@ -267,6 +304,39 @@ impl Client {
     #[cfg(test)]
     pub fn orders(&self, ids: &[u64], statuses: &[i32]) -> Result<Vec<pb::trd_common::Order>, String> { self.orders_of(self.trade_header()?, ids, statuses) }
 
+    /// Order history (all statuses) between two broker-local times "YYYY-MM-DD HH:MM:SS".
+    pub fn history_orders(&self, header: pb::trd_common::TrdHeader, begin: String, end: String) -> Result<Vec<pb::trd_common::Order>, String> {
+        let filter = pb::trd_common::TrdFilterConditions { begin_time: Some(begin), end_time: Some(end), ..Default::default() };
+        let req = pb::trd_get_history_order_list::Request { c2s: pb::trd_get_history_order_list::C2s { header, filter_conditions: filter, filter_status_list: vec![] } };
+        Ok(self.call::<pb::trd_get_history_order_list::Response>(id::TRD_GET_HISTORY_ORDER_LIST, req.encode_to_vec())?.order_list)
+    }
+
+    /// Every account OpenD offers (real + paper of each market) with its net assets — read-only.
+    pub fn account_overview(&self) -> Result<Vec<serde_json::Value>, String> {
+        let accs = self.accounts()?;
+        let (paper, real) = self.shared.st(|s| (s.acc_id, s.real_acc_id));
+        let mut out = vec![];
+        for a in &accs {
+            // A market the account may trade (its header must name one); HK/US only.
+            let Some(tm) = a.trd_market_auth_list.iter().copied().find(|m| *m == 2 || *m == 1) else { continue };
+            let header = pb::trd_common::TrdHeader { trd_env: a.trd_env, acc_id: a.acc_id, trd_market: tm, jp_acc_type: None };
+            let currency = if a.trd_env == REAL_ENV { Some(self.opts.home_currency) } else { Some(if tm == 1 { 1 } else { 2 }) };
+            let req = pb::trd_get_funds::Request { c2s: pb::trd_get_funds::C2s { header: header.clone(), refresh_cache: Some(false), currency, asset_category: None } };
+            let f = self.call::<pb::trd_get_funds::Response>(id::TRD_GET_FUNDS, req.encode_to_vec()).ok().and_then(|x| x.funds);
+            let npos = self.positions_of(header).map(|p| p.iter().filter(|x| x.qty != 0.0).count()).ok();
+            let markets: Vec<&str> = a.trd_market_auth_list.iter().filter_map(|m| match m { 1 => Some("HK"), 2 => Some("US"), 3 => Some("CN"), 4 => Some("HKCC"), 6 => Some("SG"), 8 => Some("MY"), 15 => Some("JP"), _ => None }).collect();
+            out.push(serde_json::json!({
+                "account": display_mask(a), "env": if a.trd_env == REAL_ENV { "real" } else { "paper" },
+                "kind": if a.trd_env == REAL_ENV { "real" } else { sim_kind(a.sim_acc_type) }, "markets": markets,
+                "currency": f.as_ref().and_then(|f| f.currency).map(currency_code).unwrap_or(if a.trd_env == REAL_ENV { "?" } else if tm == 1 { "HKD" } else { "USD" }),
+                "total_assets": f.as_ref().map(|f| f.total_assets), "cash": f.as_ref().map(|f| f.cash), "positions": npos,
+                "trading": Some(a.acc_id) == paper, "viewable_real": Some(a.acc_id) == real,
+                "tradable_in_raistrade": a.trd_env != REAL_ENV && tm == 2,
+            }));
+        }
+        Ok(out)
+    }
+
     pub fn orders_of(&self, header: pb::trd_common::TrdHeader, ids: &[u64], statuses: &[i32]) -> Result<Vec<pb::trd_common::Order>, String> {
         let filter = (!ids.is_empty()).then(|| pb::trd_common::TrdFilterConditions { id_list: ids.to_vec(), ..Default::default() });
         let req = pb::trd_get_order_list::Request { c2s: pb::trd_get_order_list::C2s { header, filter_conditions: filter, filter_status_list: statuses.to_vec(), refresh_cache: Some(true) } };
@@ -297,10 +367,16 @@ fn acc_list_req(user_id: u64) -> Vec<u8> {
     pb::trd_get_acc_list::Request { c2s: pb::trd_get_acc_list::C2s { user_id, trd_category: Some(1), need_general_sec_account: Some(true) } }.encode_to_vec()
 }
 
-/// Paper stock account with authority for `market` (TrdMarket id).
-pub fn pick_paper(accs: &[pb::trd_common::TrdAcc], trd_market: i32) -> Option<u64> {
-    let ok = |a: &&pb::trd_common::TrdAcc| a.trd_env == pb::TRD_ENV_SIMULATE && a.trd_market_auth_list.contains(&trd_market);
-    accs.iter().filter(ok).find(|a| matches!(a.sim_acc_type, Some(1) | Some(4))).or_else(|| accs.iter().find(ok)).map(|a| a.acc_id)
+/// Paper account with authority for `market` (TrdMarket id). `pref`: "competition" (moomoo paper-trading
+/// competition account), an exact account id, or None = the normal stock paper account.
+pub fn pick_paper(accs: &[pb::trd_common::TrdAcc], trd_market: i32, pref: Option<&str>) -> Option<u64> {
+    let ok = |a: &&pb::trd_common::TrdAcc| a.trd_env == pb::TRD_ENV_SIMULATE && a.trd_market_auth_list.contains(&trd_market) && a.acc_status != Some(1);
+    let wanted = match pref {
+        Some("competition") => accs.iter().filter(ok).find(|a| a.sim_acc_type == Some(5)),
+        Some(id) => accs.iter().filter(ok).find(|a| a.acc_id.to_string() == id),
+        None => None,
+    };
+    wanted.or_else(|| accs.iter().filter(ok).find(|a| matches!(a.sim_acc_type, Some(1) | Some(4)))).or_else(|| accs.iter().find(ok)).map(|a| a.acc_id)
 }
 
 /// TrdEnv_Real.
@@ -309,6 +385,12 @@ const REAL_ENV: i32 = 1;
 /// Real account with authority for `market` (and the configured broker firm when OpenD reports one).
 pub fn pick_real(accs: &[pb::trd_common::TrdAcc], trd_market: i32) -> Option<u64> {
     accs.iter().find(|a| a.trd_env == REAL_ENV && a.trd_market_auth_list.contains(&trd_market)).map(|a| a.acc_id)
+}
+
+/// The number the moomoo app shows: universal account card number, else card number, else the API id.
+fn display_mask(a: &pb::trd_common::TrdAcc) -> String {
+    let tail = |v: &str| format!("••••{}", &v[v.len().saturating_sub(4)..]);
+    a.uni_card_num.as_deref().filter(|v| !v.is_empty()).or(a.card_num.as_deref().filter(|v| !v.is_empty())).map(tail).unwrap_or_else(|| mask(a.acc_id))
 }
 
 pub fn mask(acc: u64) -> String { let s = acc.to_string(); format!("••••{}", &s[s.len().saturating_sub(4)..]) }
@@ -398,7 +480,17 @@ async fn session(o: &Opts, rx: &mut mpsc::UnboundedReceiver<Req>, sh: &Shared) -
     let trd_market = market_ids(&o.market).map(|m| m.2).unwrap_or(2);
     let mut real = None;
     let acc = match handshake::<pb::trd_get_acc_list::Response>(&mut rd, &mut wr, &mut buf, &mut serial, sh, id::TRD_GET_ACC_LIST, acc_list_req(ic.login_user_id), o.request_timeout).await {
-        Ok(s) => { real = pick_real(&s.acc_list, trd_market); pick_paper(&s.acc_list, trd_market).ok_or_else(|| format!("no paper account with {} authority", o.market)) }
+        Ok(s) => {
+            real = pick_real(&s.acc_list, trd_market);
+            let real_shown = real.and_then(|r| s.acc_list.iter().find(|a| a.acc_id == r)).map(display_mask);
+            sh.st(|x| x.real_display = real_shown);
+            let pref = sh.st(|x| x.paper_pref.clone());
+            let picked = pick_paper(&s.acc_list, trd_market, pref.as_deref());
+            let list = s.acc_list.iter().filter(|a| a.trd_env == pb::TRD_ENV_SIMULATE && a.trd_market_auth_list.contains(&trd_market))
+                .map(|a| PaperAcc { id: a.acc_id.to_string(), masked: display_mask(a), kind: sim_kind(a.sim_acc_type), active: Some(a.acc_id) == picked, competition: a.competition_acc_name.clone().filter(|n| !n.is_empty()) }).collect();
+            sh.st(|x| x.paper_accounts = list);
+            picked.ok_or_else(|| format!("no paper account with {} authority", o.market))
+        }
         Err(e) => Err(format!("account list: {e}")),
     };
     let acc = match acc {
@@ -413,7 +505,7 @@ async fn session(o: &Opts, rx: &mut mpsc::UnboundedReceiver<Req>, sh: &Shared) -
     sh.st(|s| {
         s.connected = true; s.sessions += 1; s.server_ver = ic.server_ver; s.keepalive_secs = ka; s.user_id = ic.login_user_id; s.next_retry_ms = None; s.last_error = None;
         match &acc { Ok(a) => { s.acc_id = Some(*a); s.paper_account = Some(mask(*a)); s.account_error = None; } Err(e) => { s.acc_id = None; s.paper_account = None; s.account_error = Some(e.clone()); } }
-        s.real_acc_id = real; s.real_account = real.map(mask);
+        s.real_acc_id = real; s.real_account = s.real_display.clone().or_else(|| real.map(mask));
         s.first_attempt_done = true;
     });
     sh.push(false, Push::Reconnected);
@@ -458,6 +550,8 @@ async fn session(o: &Opts, rx: &mut mpsc::UnboundedReceiver<Req>, sh: &Shared) -
                     Waiter::KeepAlive(at) => now.duration_since(*at) < ka_every * 3,
                     _ => true,
                 });
+                // The user picked another paper account: reconnect so it is selected and subscribed.
+                if sh.st(|s| std::mem::take(&mut s.reconnect)) { break Err("switching paper account".into()); }
                 if now.duration_since(last_rx) > ka_every * 3 { break Err(format!("keep-alive timeout: nothing from OpenD for {}s", ka * 3)); }
                 if now.duration_since(last_ka) >= ka_every {
                     last_ka = now;
@@ -476,6 +570,18 @@ async fn session(o: &Opts, rx: &mut mpsc::UnboundedReceiver<Req>, sh: &Shared) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn picks_competition_or_exact_paper_account() {
+        let a = |id: u64, env: i32, t: Option<i32>, st: Option<i32>| pb::trd_common::TrdAcc { trd_env: env, acc_id: id, trd_market_auth_list: vec![2], sim_acc_type: t, acc_status: st, ..Default::default() };
+        let accs = vec![a(1, 1, None, None), a(10, 0, Some(1), None), a(20, 0, Some(5), None), a(30, 0, Some(5), Some(1))];
+        assert_eq!(pick_paper(&accs, 2, None), Some(10), "default: normal stock paper account");
+        assert_eq!(pick_paper(&accs, 2, Some("competition")), Some(20), "competition account, skipping the disabled one");
+        assert_eq!(pick_paper(&accs, 2, Some("20")), Some(20));
+        assert_eq!(pick_paper(&accs, 2, Some("1")), Some(10), "never a real account");
+        assert_eq!(pick_paper(&accs, 2, Some("99")), Some(10), "unknown id falls back");
+        assert_eq!(pick_paper(&[a(10, 0, Some(1), None)], 2, Some("competition")), Some(10), "no competition account: normal paper");
+    }
+
     use super::*;
     use crate::mock_opend::{Faults, Mock};
 

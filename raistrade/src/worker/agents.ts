@@ -15,7 +15,7 @@ const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16)
 const sha = async (s: string) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
 const newToken = () => `rta_${[...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 
-interface AgentRow { id: number; name: string; token_hash: string; token_hint: string; created_at: number; last_seen: number | null; version: string | null; host: string | null; opend: string | null; safety: string | null; last_checks: string | null; last_checks_at: number | null; event_epoch: string | null; event_seq: number; portfolio: string | null; engine: string | null; metrics: string | null; account_mode: string; live_enabled: number; live_changed_at: number | null }
+interface AgentRow { id: number; name: string; token_hash: string; token_hint: string; created_at: number; last_seen: number | null; version: string | null; host: string | null; opend: string | null; safety: string | null; last_checks: string | null; last_checks_at: number | null; event_epoch: string | null; event_seq: number; portfolio: string | null; engine: string | null; metrics: string | null; account_mode: string; live_enabled: number; live_changed_at: number | null; paper_pref: string | null; market: string }
 
 /** JSON text for a column, or null when too large (never cut JSON in half). */
 const col = (v: unknown, max: number) => { const t = JSON.stringify(v ?? null); return t.length <= max ? t : null; };
@@ -46,7 +46,7 @@ const view = (a: AgentRow, pending: number) => ({
   id: a.id, name: a.name, token_hint: a.token_hint, created_at: a.created_at, last_seen: a.last_seen, version: a.version,
   online: !!a.last_seen && Date.now() - a.last_seen < ONLINE_MS, host: parse(a.host), opend: parse(a.opend),
   safety: parse(a.safety), last_checks: parse(a.last_checks), last_checks_at: a.last_checks_at, pending,
-  portfolio: parse(a.portfolio), engine: parse(a.engine), metrics: parse(a.metrics), account_mode: a.account_mode === "real" ? "real" : "paper", live_enabled: !!a.live_enabled, live_changed_at: a.live_changed_at,
+  portfolio: parse(a.portfolio), engine: parse(a.engine), metrics: parse(a.metrics), account_mode: a.account_mode === "real" ? "real" : "paper", live_enabled: !!a.live_enabled, live_changed_at: a.live_changed_at, paper_pref: a.paper_pref ?? null, market: a.market ?? "US",
 });
 
 /** QUEUED/SENT commands past their expiry are closed as EXPIRED (never delivered again). */
@@ -86,7 +86,9 @@ export function registerAgentsOwner(app: Hono<{ Bindings: Env }>) {
       if (!/^(US|HK)\.[A-Z0-9.]+$/.test(symbol)) return c.json({ ret: -1, msg: "Symbol like US.F or HK.00700" }, 400);
       if (!["BUY", "SELL"].includes(side)) return c.json({ ret: -1, msg: "Side must be BUY or SELL" }, 400);
       if (!(qty > 0) || !(price > 0)) return c.json({ ret: -1, msg: "Quantity and limit price must be above 0" }, 400);
-      p = { symbol, side, qty, price, account: "paper" };
+      // Extended hours: US limit orders may also fill pre-market, after-hours and in moomoo's overnight session.
+      const extended = params?.extended === true && symbol.startsWith("US.");
+      p = { symbol, side, qty, price, account: "paper", extended };
     } else if (kind === "cancel") {
       const cid = String(params?.client_order_id ?? "");
       if (!cid) return c.json({ ret: -1, msg: "client_order_id required" }, 400);
@@ -108,6 +110,16 @@ export function registerAgentsOwner(app: Hono<{ Bindings: Env }>) {
     const r = await c.env.DB.prepare("SELECT id, kind, status, params, result, created_at, done_at, expires_at FROM agent_commands WHERE id=? AND agent_id=?").bind(Number(c.req.param("cid")), Number(c.req.param("id"))).first<{ params: string | null; result: string | null }>();
     return r ? c.json({ ret: 0, data: { ...r, params: parse(r.params), result: parse(r.result) } }) : c.json({ ret: -1, msg: "Not found" }, 404);
   });
+  // Real moomoo candles for the paper ticket chart. Asking keeps the chart "wanted" for 2 minutes, so the agent
+  // streams these bars (every ~15 s) only while a chart is open.
+  app.get("/api/agents/:id/chart", async (c) => {
+    const id = Number(c.req.param("id")), code = String(c.req.query("code") ?? "").toUpperCase(), ktype = String(c.req.query("ktype") ?? "K_1M");
+    if (!/^(US|HK)\.[A-Z0-9.]+$/.test(code) || !(ktype in KTYPES)) return c.json({ ret: -1, msg: "Chart needs a US/HK code and a valid ktype" }, 400);
+    const now = Date.now();
+    await c.env.DB.prepare("INSERT INTO agent_chart_wants (agent_id, code, ktype, until) SELECT id, ?, ?, ? FROM agents WHERE id=? ON CONFLICT(agent_id, code, ktype) DO UPDATE SET until=excluded.until").bind(code, ktype, now + 120_000, id).run();
+    const r = await c.env.DB.prepare("SELECT candles, updated_at FROM agent_candles WHERE agent_id=? AND code=? AND ktype=?").bind(id, code, ktype).first<{ candles: string; updated_at: number }>();
+    return c.json({ ret: 0, data: r ? { candles: JSON.parse(r.candles), updated_at: r.updated_at } : null });
+  });
   app.get("/api/agents/:id/commands", async (c) => {
     await expireStale(c.env.DB);
     const rows = (await c.env.DB.prepare("SELECT id, kind, status, created_at, sent_at, done_at, expires_at FROM agent_commands WHERE agent_id=? ORDER BY id DESC LIMIT 10").bind(Number(c.req.param("id"))).all()).results;
@@ -119,6 +131,14 @@ export function registerAgentsOwner(app: Hono<{ Bindings: Env }>) {
     if (mode !== "paper" && mode !== "real") return c.json({ ret: -1, msg: "mode must be paper or real" }, 400);
     const r = await c.env.DB.prepare("UPDATE agents SET account_mode=?, portfolio=NULL WHERE id=?").bind(mode, Number(c.req.param("id"))).run();
     return r.meta.changes ? c.json({ ret: 0, data: { mode } }) : c.json({ ret: -1, msg: "Agent not found" }, 404);
+  });
+  // Which paper account the agent trades (moomoo paper-trading competition account, an exact id, or automatic).
+  app.post("/api/agents/:id/paper-account", async (c) => {
+    const { pref } = await c.req.json<{ pref: string | null }>().catch(() => ({ pref: null }));
+    if (pref != null && pref !== "competition" && !/^\d{1,20}$/.test(pref)) return c.json({ ret: -1, msg: "pref must be null, 'competition' or an account id" }, 400);
+    // Drop the old snapshot so reconciliation waits for the new account's positions.
+    const r = await c.env.DB.prepare("UPDATE agents SET paper_pref=?, portfolio=NULL WHERE id=?").bind(pref, Number(c.req.param("id"))).run();
+    return r.meta.changes ? c.json({ ret: 0, data: { pref } }) : c.json({ ret: -1, msg: "Agent not found" }, 404);
   });
   // RaisTrade's half of the real-trading permission. ON only takes effect if the host ran `allow-live`;
   // OFF takes effect on the agent's next heartbeat (a few seconds) and cancels working real entry orders.
@@ -170,11 +190,12 @@ export function registerAgentsPublic(app: Hono<{ Bindings: Env }>) {
   app.post("/agent/v1/heartbeat", async (c) => {
     const a = await auth(c);
     if (!a) return c.json({ error: "unknown or revoked agent token" }, 401);
-    const b = await c.req.json<{ version?: string; host?: unknown; opend?: unknown; safety?: any }>().catch(() => ({} as any));
+    const b = await c.req.json<{ version?: string; market?: string; host?: unknown; opend?: unknown; safety?: any }>().catch(() => ({} as any));
     const now = Date.now();
+    if (b.market === "US" || b.market === "HK") { if (b.market !== a.market) await c.env.DB.prepare("UPDATE agents SET market=? WHERE id=?").bind(b.market, a.id).run(); }
     const { portfolio, engine, metrics, ...safety } = (b.safety && typeof b.safety === "object") ? b.safety : ({} as any);
     await c.env.DB.prepare("UPDATE agents SET last_seen=?, version=?, host=?, opend=?, safety=?, portfolio=COALESCE(?, portfolio), engine=?, metrics=? WHERE id=?")
-      .bind(now, String(b.version ?? "").slice(0, 20), col(b.host, 8000), col(b.opend, 8000), col(safety, 8000), portfolio ? col(portfolio, 30000) : null, col(engine ?? null, 30000), col(metrics ?? null, 4000), a.id).run();
+      .bind(now, String(b.version ?? "").slice(0, 20), col(b.host, 8000), col(b.opend, 8000), col(safety, 8000), portfolio ? col(portfolio, 150000) : null, col(engine ?? null, 30000), col(metrics ?? null, 4000), a.id).run();
     await expireStale(c.env.DB);
     // Each command is delivered at most once (QUEUED → SENT, never re-sent). The agent also dedupes by id
     // and refuses anything past expires_at, so a lost or delayed command can never run twice or late.
@@ -186,8 +207,8 @@ export function registerAgentsPublic(app: Hono<{ Bindings: Env }>) {
     const seen = Math.max(known.active ?? 0, known.pending ?? 0, ...(Array.isArray(known.rejected) ? known.rejected : [0]));
     const bundle = latest && latest.version > seen ? { payload: latest.payload, sig: latest.sig } : null;
     // Bars the robots of sessions bound to this agent need.
-    const md = (await c.env.DB.prepare("SELECT DISTINCT r.code, r.ktype FROM rules r JOIN sessions s ON s.id=r.session_id WHERE s.status='ACTIVE' AND s.agent_id=? AND r.status='ACTIVE' AND r.mode='STOCK'").bind(a.id).all<{ code: string; ktype: string }>()).results;
-    return c.json({ ok: true, agent: a.name, poll_secs: POLL_SECS, market_data: md, account: a.account_mode === "real" ? "real" : "paper", live: !!a.live_enabled, bundle, commands: cmds.map((x) => ({ id: `cmd-${x.id}`, kind: x.kind, expires_at: x.expires_at, params: parse(x.params) })) });
+    const md = (await c.env.DB.prepare("SELECT DISTINCT r.code, r.ktype FROM rules r JOIN sessions s ON s.id=r.session_id WHERE s.status='ACTIVE' AND s.agent_id=? AND r.status='ACTIVE' AND r.mode='STOCK' UNION SELECT code, ktype FROM agent_chart_wants WHERE agent_id=? AND until > ?").bind(a.id, a.id, now).all<{ code: string; ktype: string }>()).results;
+    return c.json({ ok: true, agent: a.name, poll_secs: POLL_SECS, market_data: md, paper_account: a.paper_pref ?? null, account: a.account_mode === "real" ? "real" : "paper", live: !!a.live_enabled, bundle, commands: cmds.map((x) => ({ id: `cmd-${x.id}`, kind: x.kind, expires_at: x.expires_at, params: parse(x.params) })) });
   });
   // Buffered events, replayed by the agent strictly in order. Anything at or below the stored sequence is a
   // duplicate and ignored; the reply acknowledges the highest sequence held so the agent can trim its buffer.
@@ -215,6 +236,18 @@ export function registerAgentsPublic(app: Hono<{ Bindings: Env }>) {
     return c.json({ ok: true, acked: last });
   });
   // Real moomoo bars for robots in sessions bound to this agent.
+  // Live net asset value: the agent re-prices its last moomoo snapshot every 2 s (cash/positions refresh every 10 s).
+  app.post("/agent/v1/portfolio", async (c) => {
+    const a = await auth(c);
+    if (!a) return c.json({ error: "unknown or revoked agent token" }, 401);
+    const b = await c.req.json<{ portfolio?: any }>().catch(() => ({} as any));
+    const p = b.portfolio;
+    // Only the paper view, and never overwrite a newer moomoo snapshot with an older re-price.
+    const json = col(p, 150000);
+    if (!p || !json || p.env !== "paper" || a.account_mode === "real" || typeof p.total_assets !== "number") return c.json({ ok: false });
+    await c.env.DB.prepare("UPDATE agents SET portfolio=?, last_seen=? WHERE id=? AND COALESCE(json_extract(portfolio,'$.at'),0) <= ?").bind(json, Date.now(), a.id, Number(p.at) || 0).run();
+    return c.json({ ok: true });
+  });
   app.post("/agent/v1/candles", async (c) => {
     const a = await auth(c);
     if (!a) return c.json({ error: "unknown or revoked agent token" }, 401);

@@ -1,3 +1,4 @@
+import { SimulatedNotice } from "./marketClock";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Highcharts from "highcharts/highstock";
 import { BY_CODE, KTYPES, candleAt, klines, snapshot } from "../shared/market";
@@ -139,6 +140,7 @@ export function StockTerminal({ code }: { code: string }) {
   return (
     <div className="row g-2">
       <div className="col-xl-9">
+        <SimulatedNotice code={code} />
         <div className="panel p-2">
           <div className="d-flex flex-wrap align-items-baseline gap-3 px-2 pt-1">
             <div>
@@ -262,7 +264,7 @@ export function StockTerminal({ code }: { code: string }) {
           </button>
           {msg && <div className={`small mt-2 ${msg.ok ? "text-up" : "text-down"}`}>{msg.text}</div>}
           <div className="text-secondary mt-3" style={{ fontSize: ".7rem" }}>
-            moomoo OpenAPI demo · trd_env=SIMULATE · prices from the local simulated market
+            Practice account · simulated prices (not moomoo, not the real market)
           </div>
         </div>
       </div>

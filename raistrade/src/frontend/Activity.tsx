@@ -3,6 +3,7 @@ import { api } from "./api";
 import { AuditTable, TradeTable } from "./AutoTrade";
 import { StatementButtons } from "./Statement";
 import { useSessions } from "./Sessions";
+import { OpenPositions } from "./OpenPositions";
 
 export function Activity() {
   const [tab, setTab] = useState<"trades" | "audit">("trades");
@@ -30,6 +31,7 @@ export function Activity() {
         {sid && <StatementButtons sessionId={sid} />}
         <input className="form-control form-control-sm ms-auto" style={{ maxWidth: 260 }} placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
+      {tab === "trades" && <OpenPositions trades={trades} />}
       {tab === "trades" ? <TradeTable rows={trades.filter(match)} showRule /> : <AuditTable rows={log.filter(match)} showRule />}
       <div className="text-secondary small px-2 py-2">The audit trail records every manual order, bot signal, open/close, win/loss, auto-stop and rule change (append-only).</div>
     </div>

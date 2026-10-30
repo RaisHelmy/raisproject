@@ -9,6 +9,9 @@ import { fromUSD, symbol, toUSD } from "./currency";
 import { toast } from "./toast";
 import { StatementButtons } from "./Statement";
 import { Cleansing } from "./Cleansing";
+import { SessionRescan } from "./Rescan";
+import { ReconcilePanel } from "./Reconcile";
+import { useActiveSession } from "./source";
 
 export interface SessionSummary {
   id: number; name: string; status: "ACTIVE" | "STOPPED"; parent_id: number | null; notes: string | null; created_at: number; stopped_at: number | null;
@@ -26,14 +29,16 @@ const signed = (v: number) => `${v >= 0 ? "+" : ""}${money(v)}`;
 export function useSessions() {
   const [list, setList] = useState<SessionSummary[] | null>(null);
   const [activeId, setActiveId] = useState<number | null>(null);
+  const [scope, setScope] = useState("demo");
   useEffect(() => {
-    const load = () => api("/api/sessions").then((r) => { setList(r.data); setActiveId(r.active_id); }).catch(() => {});
+    const load = () => api("/api/sessions").then((r) => { setList(r.data); setActiveId(r.active_id); setScope(r.scope ?? "demo"); }).catch(() => {});
     load();
     const t = setInterval(load, 10_000);
-    window.addEventListener("rt:session", load);
-    return () => { clearInterval(t); window.removeEventListener("rt:session", load); };
+    // Each account has its own sessions: reload when the top-bar account changes.
+    window.addEventListener("rt:session", load); window.addEventListener("rt:source", load);
+    return () => { clearInterval(t); window.removeEventListener("rt:session", load); window.removeEventListener("rt:source", load); };
   }, []);
-  return { list, activeId };
+  return { list, activeId, scope };
 }
 
 export function SessionChip({ onOpen }: { onOpen: () => void }) {
@@ -109,7 +114,7 @@ function NewSession({ list, onClose }: { list: SessionSummary[]; onClose: () => 
                 </select></div>
             </div>
             <div className="step-title">Trade on</div>
-            <select className="form-select form-select-sm mb-1" value={target} onChange={(e) => setTarget(e.target.value ? Number(e.target.value) : "")}>
+            <select className="form-select form-select-sm mb-1" value={target} disabled title="Sessions belong to the account picked in the top bar — switch there to start a session on another account" onChange={(e) => setTarget(e.target.value ? Number(e.target.value) : "")}>
               <option value="">🕹 RaisTrade simulated market (practice money)</option>
               {agents.map((a) => <option key={a.id} value={a.id}>🖥 {a.name} — moomoo PAPER account (real prices){a.online ? "" : " · offline"}</option>)}
             </select>
@@ -165,12 +170,14 @@ function NewSession({ list, onClose }: { list: SessionSummary[]; onClose: () => 
 function SessionDetail({ id }: { id: number }) {
   const [d, setD] = useState<any>(null);
   const [rule, setRule] = useState<Rule | null>(null);
+  const active = useActiveSession();
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     const load = () => api(`/api/sessions/${id}`).then((r) => setD(r.data)).catch(() => {});
     load();
     const t = setInterval(load, 8000);
     return () => clearInterval(t);
-  }, [id]);
+  }, [id, tick]);
   if (!d) return <div className="panel p-4 text-center text-secondary">Loading…</div>;
   const s: SessionSummary = d.summary;
   return (
@@ -183,6 +190,8 @@ function SessionDetail({ id }: { id: number }) {
       </div>
       {s.notes && <div className="small text-secondary mb-2">📝 {s.notes}</div>}
       <Summary s={s} parent={d.parent} />
+      {s.status === "ACTIVE" && (s as any).agent_id && <div className="mt-3"><ReconcilePanel sessionId={s.id} onChanged={() => setTick((x) => x + 1)} /></div>}
+      {s.status === "ACTIVE" && <div className="mt-3"><SessionRescan rules={d.rules} agentId={active?.id === s.id ? active.agent_id : null} onChanged={() => setTick((x) => x + 1)} /></div>}
       <div className="row g-3 mt-1">
         <div className="col-lg-7">
           <div className="step-title mt-2">Equity (net P/L over time)</div>
@@ -262,14 +271,16 @@ function ShareReport() {
   );
 }
 
+const scopeLabel = (s: string) => (s === "demo" ? "🕹 Demo account" : s.startsWith("paper:") ? "🧾 moomoo Paper account" : "💰 moomoo REAL account");
+
 export function Sessions() {
-  const { list, activeId } = useSessions();
+  const { list, activeId, scope } = useSessions();
   const [sel, setSel] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
   const shown = sel ?? activeId ?? list?.[0]?.id ?? null;
   const total = useMemo(() => (list ?? []).reduce((t, s) => t + s.pnl, 0), [list]);
   const stop = async (id: number) => {
-    if (!confirm("Stop this session? Its robots stop opening new trades; trades already open will still settle.")) return;
+    if (!confirm("Stop this session? Its robots stop opening new trades; trades already open will still settle. Sessions on your other accounts keep running.")) return;
     try { await api(`/api/sessions/${id}/stop`, { method: "POST" }); toast.ok("Session stopped"); window.dispatchEvent(new Event("rt:session")); }
     catch (e) { toast.err((e as Error).message); }
   };
@@ -278,14 +289,15 @@ export function Sessions() {
     <div>
       <div className="d-flex flex-wrap align-items-end gap-2 mb-3">
         <div><h2 className="h4 fw-bold mb-1">🗂 Sessions</h2>
-          <div className="small text-secondary">Each session is one trading run with its own robots and history. {list.length} session{list.length === 1 ? "" : "s"} · all-time net {signed(total)}</div></div>
+          <div className="small text-secondary"><span className="badge text-bg-secondary me-1">{scopeLabel(scope)}</span>Sessions belong to this account and run independently of the other accounts' sessions — switch account in the top bar. Each session is one trading run with its own robots and history. {list.length} session{list.length === 1 ? "" : "s"} · all-time net {signed(total)}</div></div>
         <div className="ms-auto d-flex gap-2">
           <ShareReport />
-          {activeId && <button className="btn btn-outline-danger" onClick={() => stop(activeId)}>⏹ Stop current session</button>}
-          <button className="btn btn-accent" onClick={() => setCreating(true)}>+ New session</button>
+          {activeId && <button className="btn btn-outline-danger" onClick={() => stop(activeId)}>⏹ Stop this account's session</button>}
+          {!scope.startsWith("real:") && <button className="btn btn-accent" onClick={() => setCreating(true)}>+ New session</button>}
         </div>
       </div>
-      {!activeId && <div className="fee-check bad mb-3"><b>No session is running.</b> Robots and manual trading are paused until you start a new session.</div>}
+      {scope.startsWith("real:") ? <div className="fee-check mid mb-3"><b>REAL account view.</b> RaisTrade robots don't trade real money, so there are no sessions here. Switch the account view to Paper to run robot sessions on moomoo.</div>
+        : !activeId && <div className="fee-check bad mb-3"><b>No session is running on this account.</b> Its robots{scope === "demo" ? " and manual demo trading" : ""} are paused until you start a new session. Sessions on your other accounts are not affected.</div>}
       <div className="row g-3">
         <div className="col-lg-3">
           <div className="d-flex flex-column gap-2">

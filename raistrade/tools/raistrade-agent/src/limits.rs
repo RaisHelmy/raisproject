@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OrderReq { pub client_order_id: String, pub symbol: String, pub side: Side, pub qty: f64, pub price: f64, #[serde(default)] pub role: OrderRole,
     /// Stop trigger price: makes this a broker-side stop (market) order. `price` must equal it for the limit checks.
-    #[serde(default)] pub stop_price: Option<f64> }
+    #[serde(default)] pub stop_price: Option<f64>,
+    /// US limit orders only: may fill in pre-market, after-hours and moomoo's overnight session (Session_ALL + fillOutsideRTH).
+    #[serde(default)] pub extended: bool }
 
 /// What an order is for — the degraded-mode policy treats them differently.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -64,7 +66,7 @@ pub fn check(l: &Limits, st: &LimitState, o: &OrderReq, now: u64) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn o(sym: &str, qty: f64, price: f64) -> OrderReq { OrderReq { client_order_id: "c".into(), symbol: sym.into(), side: Side::Buy, qty, price, role: OrderRole::Entry, stop_price: None } }
+    fn o(sym: &str, qty: f64, price: f64) -> OrderReq { OrderReq { client_order_id: "c".into(), symbol: sym.into(), side: Side::Buy, qty, price, role: OrderRole::Entry, stop_price: None, extended: false } }
     const NOW: u64 = 1_800_000_000_000;
 
     #[test]

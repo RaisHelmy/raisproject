@@ -3,6 +3,7 @@ import { FEE_SCHEDULE, feeTotal, quoteFees } from "../shared/fees";
 import { quoteAt } from "../shared/costs";
 import { riskGate, type Gate } from "./risk";
 import { runAgentRule } from "./agentEngine";
+import { checkReconcile } from "./reconcile";
 import { AGGRESSIVE_EXPOSURE, MAX_BOT_EXPOSURE, MAX_MARTINGALE_SHARE, MAX_LOSS_STREAK, TEMPLATE_BY_ID, nextStake, type MoneyMgmt } from "../shared/strategies";
 
 // Matching + auto-trade engine. Everything is lazy and idempotent: it runs on every API read and
@@ -22,7 +23,8 @@ export interface RuleRow {
 }
 
 /** Session of a rule's activity, or the active session for manual activity. */
-export const ACTIVE_SESSION = "(SELECT id FROM sessions WHERE status='ACTIVE' ORDER BY id DESC LIMIT 1)";
+/** The demo (simulated-market) account's running session — manual demo trades and risk events belong to it. */
+export const ACTIVE_SESSION = "(SELECT id FROM sessions WHERE status='ACTIVE' AND scope='demo' ORDER BY id DESC LIMIT 1)";
 const SESSION_OF = `COALESCE((SELECT session_id FROM rules WHERE id=?), ${ACTIVE_SESSION})`;
 
 export async function audit(db: D1Database, actor: string, event: string, detail: unknown, ruleId: number | null = null) {
@@ -266,6 +268,8 @@ export async function settle(db: D1Database, now = Date.now()) {
     }
   }
 
+  // moomoo paper sessions whose positions drifted from RaisTrade's records pause until the user approves.
+  try { await checkReconcile(db, now); } catch (e) { await audit(db, "system", "ERROR", `reconcile: ${String((e as Error).message ?? e)}`); }
   // Only rules of an ACTIVE session open new trades; open trades of stopped sessions still settle above.
   const rules = await db.prepare("SELECT r.*, s.aggressive AS sess_aggressive, s.agent_id AS sess_agent_id FROM rules r JOIN sessions s ON s.id = r.session_id WHERE r.status='ACTIVE' AND s.status='ACTIVE'").all<RuleRow>();
   const gate = rules.results.length ? await riskGate(db, now) : { blockedBy: () => null, halts: [] };

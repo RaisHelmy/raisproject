@@ -3,7 +3,7 @@
 
 macro_rules! pb { ($($m:ident),*) => { $(pub mod $m { include!(concat!(env!("OUT_DIR"), "/", stringify!($m), ".rs")); })* }; }
 pb!(common, init_connect, keep_alive, get_global_state, qot_common, qot_get_security_snapshot, trd_common, trd_get_acc_list, trd_sub_acc_push,
-    trd_get_funds, trd_get_position_list, trd_get_order_list, trd_place_order, trd_modify_order, trd_update_order, trd_update_order_fill, trd_unlock_trade, qot_sub, qot_get_kl);
+    trd_get_funds, trd_get_position_list, trd_get_order_list, trd_get_history_order_list, trd_place_order, trd_modify_order, trd_update_order, trd_update_order_fill, trd_unlock_trade, qot_sub, qot_get_kl);
 
 /// Protocol ids used by this agent.
 pub mod id {
@@ -16,6 +16,7 @@ pub mod id {
     pub const TRD_GET_FUNDS: u32 = 2101;
     pub const TRD_GET_POSITION_LIST: u32 = 2102;
     pub const TRD_GET_ORDER_LIST: u32 = 2201;
+    pub const TRD_GET_HISTORY_ORDER_LIST: u32 = 2221;
     pub const TRD_PLACE_ORDER: u32 = 2202;
     pub const TRD_MODIFY_ORDER: u32 = 2205;
     pub const TRD_UPDATE_ORDER: u32 = 2208;
@@ -39,4 +40,4 @@ pub trait Rsp: prost::Message + Default {
 }
 macro_rules! rsp { ($($m:ident),*) => { $(impl Rsp for $m::Response { type S2c = $m::S2c; fn into_parts(self) -> (i32, Option<String>, Option<$m::S2c>) { (self.ret_type, self.ret_msg, self.s2c) } })* }; }
 rsp!(init_connect, keep_alive, get_global_state, qot_get_security_snapshot, trd_get_acc_list, trd_sub_acc_push, trd_get_funds, trd_get_position_list,
-    trd_get_order_list, trd_place_order, trd_modify_order, trd_update_order, trd_update_order_fill, trd_unlock_trade, qot_sub, qot_get_kl);
+    trd_get_order_list, trd_get_history_order_list, trd_place_order, trd_modify_order, trd_update_order, trd_update_order_fill, trd_unlock_trade, qot_sub, qot_get_kl);

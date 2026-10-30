@@ -10,6 +10,7 @@ import { DEMO, DEMO_OFFSET } from "./demo/clock";
 import type { ScanMsg } from "./scan.worker";
 import type { Rule } from "./AutoTrade";
 import { useSessions } from "./Sessions";
+import { useSource } from "./source";
 
 // Aggressive investment mode for the active session: bigger stakes (up to half-Kelly, capped),
 // a 50% exposure cap, and the 20 best "aggressive but stable" robots — fast-trading robots with the
@@ -68,6 +69,8 @@ export function AggressivePanel({ rules, reload }: { rules: Rule[]; reload: () =
   const [busy, setBusy] = useState<{ step: string; p: number } | null>(null);
   const [picks, setPicks] = useState<Pick[] | null>(null);
   const [adding, setAdding] = useState(false);
+  // Aggressive picks are screened on the simulated market — on a moomoo account they lost on real bars, so it is off there.
+  const moomoo = useSource().kind === "agent";
 
   const toggle = async () => {
     if (!session) return toast.err("Start a session first");
@@ -102,6 +105,9 @@ export function AggressivePanel({ rules, reload }: { rules: Rule[]; reload: () =
   };
   const totalStake = picks?.reduce((s, p) => s + p.stake, 0) ?? 0;
 
+  if (moomoo) return (
+    <div className="panel p-3 mb-3 small text-secondary">⚡ <b>Aggressive mode is off on moomoo accounts.</b> It picks robots on RaisTrade's simulated market, and on real moomoo bars those picks lost money (2 of 14 profitable in a test). Use <b>⚡ Quick Invest</b> (now screens real moomoo bars), <b>🔄 Rescan</b> on the Sessions page, or the Invest MCP for real-data picks.</div>
+  );
   return (
     <div className={`panel p-3 mb-3 agg-panel ${on ? "on" : ""}`}>
       <div className="d-flex flex-wrap align-items-center gap-3">
