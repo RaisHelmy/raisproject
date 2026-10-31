@@ -156,3 +156,8 @@ export const storySchema = z.object({
   ramadanGoals: z.array(z.string().max(500)).max(STORY_ROWS).default([]),
 });
 export type Story = z.infer<typeof storySchema>;
+
+/** Guides a user can mark as practised. */
+export const PRACTICE_KEYS = ['wudu', 'salah', 'ghusl'] as const;
+export type PracticeKey = (typeof PRACTICE_KEYS)[number];
+export const putPracticeSchema = z.object({ done: z.boolean() });

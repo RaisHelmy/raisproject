@@ -626,8 +626,8 @@ export function Landing() {
           <div className="hcf-col">
             <h5>Hidayah Centre Foundation</h5>
             <img className="hcf-foot-logo" src={logoWhite} alt="Hidayah Centre Foundation" width={120} height={72} loading="lazy" decoding="async" />
-            <p>Sebuah organisasi berdaftar di bawah Jabatan Perdana Menteri (PPAB-14/2012) sebagai pusat dakwah dan pemerkasaan mualaf.</p>
-            <p className="hcf-tagline">&ldquo;Sampaikan Islam, Perkasakan Mualaf&rdquo;</p>
+            <p>An organisation registered under the Prime Minister's Department (PPAB-14/2012) as a centre for dakwah and for empowering reverts.</p>
+            <p className="hcf-tagline">&ldquo;Share the Message, Empower the Revert&rdquo;</p>
             <div className="hcf-social">
               <a href="https://www.facebook.com/hidayahcentrefoundation/" target="_blank" rel="noopener noreferrer">Facebook</a>
               <a href="https://www.instagram.com/hidayahcentrefoundation/" target="_blank" rel="noopener noreferrer">Instagram</a>
@@ -636,7 +636,7 @@ export function Landing() {
             </div>
           </div>
           <div className="hcf-col">
-            <h5>Maklumat Sumbangan</h5>
+            <h5>Donation Details</h5>
             <dl className="hcf-banks">
               <dt>Maybank Islamic Berhad</dt>
               <dd><strong>5622 0962 4421</strong><br />The Trustees of Hidayah Centre Foundation Registered</dd>
@@ -644,18 +644,18 @@ export function Landing() {
               <dd><strong>1211 3010 0494 33</strong><br />Hidayah Centre Foundation</dd>
               <dt>Bank Rakyat</dt>
               <dd><strong>1104 6100 0356</strong><br />Hidayah Centre Foundation</dd>
-              <dt>Infak Atas Talian</dt>
-              <dd><a href="https://www.infaqhidayah.com" target="_blank" rel="noopener noreferrer">Pembayaran online — klik sini</a></dd>
+              <dt>Online Donation</dt>
+              <dd><a href="https://www.infaqhidayah.com" target="_blank" rel="noopener noreferrer">Donate online — click here</a></dd>
             </dl>
           </div>
           <div className="hcf-col">
-            <h5>Hubungi Kami</h5>
+            <h5>Contact Us</h5>
             <ul className="hcf-contact">
               <li><span>Tel</span><a href="tel:+60341089669">03-4108 9669</a></li>
-              <li><span>Faks</span>03-4107 1754</li>
+              <li><span>Fax</span>03-4107 1754</li>
               <li><span>WhatsApp</span><a href="https://wasap.my/01160552445" target="_blank" rel="noopener noreferrer">011-6055 2445</a></li>
-              <li><span>Emel</span><a href="mailto:info@hidayahcentre.com">info@hidayahcentre.com</a></li>
-              <li><span>Alamat</span>Lot 300.3, Lorong Selangor, Pusat Bandar Melawati, 53100 KL</li>
+              <li><span>Email</span><a href="mailto:info@hidayahcentre.com">info@hidayahcentre.com</a></li>
+              <li><span>Address</span>Lot 300.3, Lorong Selangor, Pusat Bandar Melawati, 53100 KL</li>
             </ul>
           </div>
         </div>
