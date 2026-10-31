@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
-import logo from '../assets/hcf-logo.png';
+import logo from '../assets/hcf-logo-white.png';
 import type { Entry, EntryMeta, PublicUser } from '../../shared/schemas';
 import { Lamp } from '../components/Lamp';
+import { DayReading } from '../components/DayReading';
 import { Icon } from '../components/Icon';
+import { AUTHOR, BOOK_TITLE, PUBLISHER } from '../content/book';
 import { clampDay, DAYS, pad2, WEEK_THEMES, WEEK_WORDS } from '../content/days';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -222,6 +224,9 @@ export function Journal() {
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [saveSketch]);
+
+  // Leaving the journal (e.g. for the prayer guide) should not drop a pending autosave.
+  useEffect(() => () => void flush(), [flush]);
 
   /* ---------- navigation ---------- */
   const selectDay = useCallback(
@@ -529,7 +534,7 @@ export function Journal() {
             <Icon name="close" />
           </button>
           <div className="brand">
-            <Link to="/#about" aria-label="Hidayah Centre Foundation and About Us"><img src={logo} alt="Hidayah Centre Foundation" style={{ width: 100, maxHeight: 64, objectFit: "contain", marginBottom: 10 }} /></Link>
+            <Link to="/#about" aria-label="Hidayah Centre Foundation and About Us"><img src={logo} alt="Hidayah Centre Foundation" width={100} height={60} decoding="async" style={{ width: 100, height: "auto", objectFit: "contain", marginBottom: 10 }} /></Link>
             <div className="bismillah" lang="ar" dir="rtl">
               بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
             </div>
@@ -547,6 +552,22 @@ export function Journal() {
               <span className="progress-fill" style={{ width: `${(litCount / 40) * 100}%` }} />
             </div>
           </div>
+
+          <Link
+            to={`/guides?from=${d.n}`}
+            className={d.n >= 11 && d.n <= 14 ? 'rail-feature is-hot' : 'rail-feature'}
+          >
+            <span className="rf-mark">
+              <Icon name="guide" />
+            </span>
+            <span className="rf-copy">
+              <b>Prayer guide</b>
+              <small>Wudu · Salah · Ghusl</small>
+            </span>
+            <span className="rf-arrow" aria-hidden="true">
+              <Icon name="next" />
+            </span>
+          </Link>
 
           <nav className="rail-nav" ref={navRef} aria-label="Days 1 to 40">
             {railItems}
@@ -571,7 +592,8 @@ export function Journal() {
               />
             </div>
             <div className="rail-actions">
-              <Link to="/guides" className="rail-link"><span>Prayer guides</span></Link>
+              <Link to="/story" className="rail-link"><span>My Shahadah Story</span></Link>
+              <Link to="/book" className="rail-link"><span>About the book</span></Link>
               <Link to="/#about" className="rail-link"><span>About us</span></Link>
               {user.role === 'admin' && (
                 <Link to="/admin" className="rail-link">
@@ -605,6 +627,10 @@ export function Journal() {
             <span className="day-label">Day {pad2(d.n)} / 40</span>
             <span className="topbar-spacer" />
             <span className="today">{today}</span>
+            <Link to="/guides" className="ghost-btn guide-shortcut" aria-label="Prayer guide" title="Open the prayer guide">
+              <Icon name="guide" />
+              <span>Prayer guide</span>
+            </Link>
             <button className="ghost-btn" title="Print this day with your note" onClick={printDay}>
               <Icon name="print" />
               <span>Print this day</span>
@@ -689,6 +715,8 @@ export function Journal() {
               <blockquote>“{d.v}”</blockquote>
               <figcaption>{d.r}</figcaption>
             </figure>
+
+            <DayReading day={d.n} />
 
             <section className="notebook" aria-label="Your note for this day">
               <div className="nb-head">
@@ -840,8 +868,7 @@ export function Journal() {
 
             <footer className="colophon">
               <p>
-                Prompts and verses from <em>Welcome Home — A 40-Day Companion for New Muslims</em> (Hidayah Centre
-                Foundation).
+                Text, prompts and verses from <em>{BOOK_TITLE}</em> by {AUTHOR}, published by {PUBLISHER}.
                 <br />
                 Your notes are saved to your account, so you can return from any device.
               </p>
