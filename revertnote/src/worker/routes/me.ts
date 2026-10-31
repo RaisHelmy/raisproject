@@ -1,6 +1,15 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { backupSchema, changePasswordSchema, putEntrySchema, storySchema, updateMeSchema } from '../../shared/schemas';
+import {
+  backupSchema,
+  changePasswordSchema,
+  PRACTICE_KEYS,
+  putEntrySchema,
+  putPracticeSchema,
+  storySchema,
+  updateMeSchema,
+  type PracticeKey,
+} from '../../shared/schemas';
 import { createSession, rateLimit, requireAuth, revokeAllSessions, toPublicUser } from '../auth';
 import { hashPassword, verifyPassword } from '../crypto';
 import { exportBackup, getEntry, importBackup, listEntryMetas, parseDay, upsertEntry } from '../entries';
@@ -97,4 +106,23 @@ meRoutes.put('/story', async (c) => {
     .bind(c.get('user').id, JSON.stringify(story), updatedAt)
     .run();
   return c.json({ ok: true, updatedAt });
+});
+
+meRoutes.get('/practice', async (c) => {
+  const r = await c.env.DB.prepare('SELECT key FROM practice WHERE user_id = ?')
+    .bind(c.get('user').id)
+    .all<{ key: string }>();
+  return c.json({ practised: r.results.map((row) => row.key) });
+});
+
+meRoutes.put('/practice/:key', async (c) => {
+  const key = c.req.param('key') as PracticeKey;
+  if (!PRACTICE_KEYS.includes(key)) throw new HTTPException(404, { message: 'No such guide' });
+  const { done } = await body(c, putPracticeSchema);
+  const userId = c.get('user').id;
+  await (done
+    ? c.env.DB.prepare('INSERT OR IGNORE INTO practice (user_id, key, done_at) VALUES (?, ?, ?)').bind(userId, key, Date.now())
+    : c.env.DB.prepare('DELETE FROM practice WHERE user_id = ? AND key = ?').bind(userId, key)
+  ).run();
+  return c.json({ ok: true });
 });

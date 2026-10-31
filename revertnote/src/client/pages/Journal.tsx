@@ -11,6 +11,8 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { findLocalJournal, forgetLocalJournal, dismissLocalJournal } from '../lib/localJournal';
 import { Sketchpad } from '../lib/sketchpad';
+import { completedWeeks, lampStage, WEEK_BLESSINGS } from '../lib/journey';
+import '../styles/journey.css';
 
 type Meta = Omit<EntryMeta, 'day'>;
 type SaveState = 'saved' | 'saving' | 'error';
@@ -40,7 +42,11 @@ export function Journal() {
 
   const [metas, setMetas] = useState<Record<number, Meta>>(emptyMetas);
   const [loaded, setLoaded] = useState(false);
-  const [activeDay, setActiveDay] = useState(() => clampDay(user.lastDay));
+  const [activeDay, setActiveDay] = useState(() => {
+    // ?day=N deep links from the journey page.
+    const q = Number(new URLSearchParams(window.location.search).get('day'));
+    return clampDay(q >= 1 ? q : user.lastDay);
+  });
   const [text, setText] = useState('');
   const [sketchData, setSketchData] = useState<string | null>(null);
   const [sketchLoading, setSketchLoading] = useState(false);
@@ -381,6 +387,22 @@ export function Journal() {
       : (metas[n]?.text.trim().length ?? 0) > 0 || !!metas[n]?.hasSketch;
   const litCount = DAYS.filter((d) => isLit(d.n)).length;
 
+  /* ---------- week-complete moment ---------- */
+  const doneKey = [...completedWeeks(isLit)].join(',');
+  const seenWeeks = useRef<Set<number> | null>(null);
+  const [weekDone, setWeekDone] = useState<number | null>(null);
+  useEffect(() => {
+    if (!loaded) return;
+    const now = new Set(doneKey ? doneKey.split(',').map(Number) : []);
+    // The first pass only records what was already complete; celebrate weeks finished from here on.
+    const seen = seenWeeks.current;
+    if (seen) {
+      const fresh = [...now].find((w) => !seen.has(w));
+      if (fresh) setWeekDone(fresh);
+    }
+    seenWeeks.current = now;
+  }, [loaded, doneKey]);
+
   /* ---------- welcome ---------- */
   async function saveWelcome(name: string) {
     setWelcomeOpen(false);
@@ -545,7 +567,12 @@ export function Journal() {
 
           <div className="progress" aria-label="Journal progress">
             <div className="progress-row">
-              <span>{litCount} of 40 days lit</span>
+              <span className="prog-label">
+                <span className={`prog-lamp stage-${lampStage(litCount)}`} aria-hidden="true">
+                  <Lamp variant="welcome" />
+                </span>
+                {litCount} of 40 days lit
+              </span>
               <b>{Math.round((litCount / 40) * 100)}%</b>
             </div>
             <div className="progress-track">
@@ -563,6 +590,19 @@ export function Journal() {
             <span className="rf-copy">
               <b>Prayer guide</b>
               <small>Wudu · Salah · Ghusl</small>
+            </span>
+            <span className="rf-arrow" aria-hidden="true">
+              <Icon name="next" />
+            </span>
+          </Link>
+
+          <Link to="/journey" className="rail-feature">
+            <span className="rf-mark">
+              <Icon name="guide" />
+            </span>
+            <span className="rf-copy">
+              <b>My journey</b>
+              <small>{litCount === 40 ? 'Your certificate is ready' : 'Your path & keepsakes'}</small>
             </span>
             <span className="rf-arrow" aria-hidden="true">
               <Icon name="next" />
@@ -925,6 +965,25 @@ export function Journal() {
               Just open the journal
             </button>
             <p className="w-foot">Your notes are saved to your account.</p>
+          </div>
+        </div>
+      )}
+
+      {weekDone && (
+        <div className="welcome" role="dialog" aria-modal="true" aria-labelledby="weekDoneTitle">
+          <div className="welcome-card">
+            <div className="w-lamp" aria-hidden="true">
+              <Lamp variant="welcome" />
+            </div>
+            <p className="week-done-week">Week {WEEK_WORDS[weekDone]} complete</p>
+            <h2 id="weekDoneTitle">{WEEK_THEMES[weekDone]}</h2>
+            <p className="w-body">{WEEK_BLESSINGS[weekDone]}</p>
+            <Link className="btn-primary week-done-cta" to={weekDone === 6 ? '/certificate' : '/journey'}>
+              {weekDone === 6 ? 'See my certificate' : 'See my journey'}
+            </Link>
+            <button className="btn-quiet" type="button" onClick={() => setWeekDone(null)}>
+              Keep writing
+            </button>
           </div>
         </div>
       )}

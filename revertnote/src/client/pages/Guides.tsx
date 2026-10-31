@@ -10,7 +10,9 @@ import {
 } from '../content/guides';
 import { Lamp } from '../components/Lamp';
 import { Icon } from '../components/Icon';
+import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { setPractised } from '../lib/journey';
 import '../styles/guides.css';
 
 const BISMILLAH = 'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ';
@@ -141,6 +143,21 @@ export function Guides() {
   const fromDay = Number(params.get('from')) || 0;
   const backLabel = fromDay >= 1 && fromDay <= 40 ? `Back to Day ${fromDay}` : 'My journal';
   const [lightbox, setLightbox] = useState(false);
+  const [practised, setPractisedKeys] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    api<{ practised: string[] }>('/me/practice')
+      .then((r) => setPractisedKeys(new Set(r.practised)))
+      .catch(() => {});
+  }, []);
+  function togglePractised(id: Guide['id']) {
+    const done = !practised.has(id);
+    const next = new Set(practised);
+    if (done) next.add(id);
+    else next.delete(id);
+    setPractisedKeys(next);
+    // Roll back if the save fails, so the tick never claims something that was not stored.
+    setPractised(id, done).catch(() => setPractisedKeys(practised));
+  }
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const guide = GUIDES.find((g) => g.id === activeId) ?? GUIDES[0]!;
@@ -282,6 +299,14 @@ export function Guides() {
             </button>
           </header>
           <p className="guide-intro">{guide.intro}</p>
+          <button
+            type="button"
+            className={'practise-btn' + (practised.has(guide.id) ? ' on' : '')}
+            aria-pressed={practised.has(guide.id)}
+            onClick={() => togglePractised(guide.id)}
+          >
+            {practised.has(guide.id) ? `✦ I've practised ${guide.name} — added to my keepsakes` : `I've practised ${guide.name}`}
+          </button>
 
           {guide.id === 'salah' ? (
             <SalahFlowView sheet={guide.sheet} flow={flow} onFlow={setFlowId} />
