@@ -872,6 +872,14 @@ export function Journal() {
                 <br />
                 Your notes are saved to your account, so you can return from any device.
               </p>
+              <p className="colophon-hcf">
+                You are not walking this alone. Hidayah Centre Foundation is here if you would like to talk —{' '}
+                <a href="https://wasap.my/01160552445" target="_blank" rel="noopener noreferrer">WhatsApp 011-6055 2445</a>
+                {' · '}
+                <a href="mailto:info@hidayahcentre.com">info@hidayahcentre.com</a>
+                <br />
+                <a href="https://www.infaqhidayah.com" target="_blank" rel="noopener noreferrer">Support their work</a>
+              </p>
             </footer>
           </div>
         </main>
