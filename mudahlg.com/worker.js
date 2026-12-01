@@ -4,8 +4,6 @@ const CORS = {
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 };
 
-const ADMIN_PASSWORD = 'P@ssw0rd123';
-
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -120,15 +118,17 @@ async function handleOrder(request, env) {
     return json({ error: 'name and whatsapp are required' }, 400);
   }
 
+  const editToken = crypto.randomUUID();
+
   try {
     await ensureSchema(env);
     const result = await env.DB.prepare(
-      `INSERT INTO orders (name, email, whatsapp, products, total_estimate, ic, address, domain, referrer, browser, device, visitor_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO orders (name, email, whatsapp, products, total_estimate, ic, address, domain, referrer, browser, device, visitor_id, edit_token)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(name, email || '', whatsapp, JSON.stringify(products || []), total || '',
             ic || '', address || '', domain || '', referrer || '', browser || '', device || '',
-            visitor_id || '')
+            visitor_id || '', editToken)
       .run();
 
     const leadId = result.meta.last_row_id;
@@ -141,7 +141,7 @@ async function handleOrder(request, env) {
       } catch {}
     }
 
-    return json({ success: true, id: leadId });
+    return json({ success: true, id: leadId, edit_token: editToken });
   } catch (err) {
     console.error(err);
     return json({ error: 'Database error' }, 500);
@@ -156,6 +156,10 @@ async function handleOrderUpdate(request, env, id) {
     return json({ error: 'Invalid JSON' }, 400);
   }
 
+  // Only the browser that created the order holds its token.
+  const token = typeof body.edit_token === 'string' ? body.edit_token : '';
+  if (!token) return json({ error: 'Forbidden' }, 403);
+
   const allowed = ['name', 'email', 'whatsapp', 'ic', 'address', 'products', 'total'];
   const fields = [];
   const values = [];
@@ -169,13 +173,14 @@ async function handleOrderUpdate(request, env, id) {
 
   if (fields.length === 0) return json({ success: true });
 
-  values.push(id);
+  values.push(id, token);
 
   try {
     await ensureSchema(env);
-    await env.DB.prepare(`UPDATE orders SET ${fields.join(', ')} WHERE id = ?`)
+    const result = await env.DB.prepare(`UPDATE orders SET ${fields.join(', ')} WHERE id = ? AND edit_token = ?`)
       .bind(...values)
       .run();
+    if (!result.meta.changes) return json({ error: 'Forbidden' }, 403);
     return json({ success: true });
   } catch (err) {
     console.error(err);
@@ -183,9 +188,10 @@ async function handleOrderUpdate(request, env, id) {
   }
 }
 
-function checkAuth(request) {
+function checkAuth(request, env) {
+  if (!env.ADMIN_PASSWORD) return false; // secret not set: deny everything
   const auth = request.headers.get('Authorization');
-  return auth === 'Bearer ' + ADMIN_PASSWORD;
+  return auth === 'Bearer ' + env.ADMIN_PASSWORD;
 }
 
 async function ensureSchema(env) {
@@ -259,6 +265,7 @@ async function ensureSchema(env) {
     "ALTER TABLE page_views ADD COLUMN session_id TEXT DEFAULT ''",
     "ALTER TABLE orders ADD COLUMN page       TEXT DEFAULT ''",
     "ALTER TABLE orders ADD COLUMN visitor_id TEXT DEFAULT ''",
+    "ALTER TABLE orders ADD COLUMN edit_token TEXT DEFAULT ''",
   ];
   for (const sql of stmts) {
     try { await env.DB.prepare(sql).run(); } catch {}
@@ -266,7 +273,7 @@ async function ensureSchema(env) {
 }
 
 async function handleAdminLeads(request, env) {
-  if (!checkAuth(request)) {
+  if (!checkAuth(request, env)) {
     return new Response('Unauthorized', { status: 401, headers: CORS });
   }
   try {
@@ -282,7 +289,7 @@ async function handleAdminLeads(request, env) {
 }
 
 async function handleFollowup(request, env, id) {
-  if (!checkAuth(request)) {
+  if (!checkAuth(request, env)) {
     return new Response('Unauthorized', { status: 401, headers: CORS });
   }
   try {
@@ -299,7 +306,7 @@ async function handleFollowup(request, env, id) {
 }
 
 async function handleGetLead(request, env, id) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   try {
     await ensureSchema(env);
     const lead = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first();
@@ -312,7 +319,7 @@ async function handleGetLead(request, env, id) {
 }
 
 async function handleLeadStatus(request, env, id) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   let body;
   try { body = await request.json(); } catch { return json({ error: 'Invalid JSON' }, 400); }
   const valid = ['new', 'hot', 'warm', 'cold', 'won', 'lost'];
@@ -328,7 +335,7 @@ async function handleLeadStatus(request, env, id) {
 }
 
 async function handleGetNotes(request, env, leadId) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   try {
     await ensureSchema(env);
     const { results } = await env.DB.prepare(
@@ -342,7 +349,7 @@ async function handleGetNotes(request, env, leadId) {
 }
 
 async function handleAddNote(request, env, leadId) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   let body;
   try { body = await request.json(); } catch { return json({ error: 'Invalid JSON' }, 400); }
   if (!body.note || !String(body.note).trim()) return json({ error: 'Note is required' }, 400);
@@ -359,7 +366,7 @@ async function handleAddNote(request, env, leadId) {
 }
 
 async function handleDeleteNote(request, env, leadId, noteId) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   try {
     await ensureSchema(env);
     await env.DB.prepare('DELETE FROM lead_notes WHERE id = ? AND lead_id = ?').bind(noteId, leadId).run();
@@ -371,7 +378,7 @@ async function handleDeleteNote(request, env, leadId, noteId) {
 }
 
 async function handleGetFollowups(request, env, leadId) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   try {
     await ensureSchema(env);
     const { results } = await env.DB.prepare(
@@ -385,7 +392,7 @@ async function handleGetFollowups(request, env, leadId) {
 }
 
 async function handleAddFollowup(request, env, leadId) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   let body;
   try { body = await request.json(); } catch { return json({ error: 'Invalid JSON' }, 400); }
   const { type = 'manual', status = 'done', note = '', scheduled_at } = body;
@@ -402,7 +409,7 @@ async function handleAddFollowup(request, env, leadId) {
 }
 
 async function handleUpdateFollowup(request, env, leadId, followupId) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   let body;
   try { body = await request.json(); } catch { return json({ error: 'Invalid JSON' }, 400); }
   const fields = [], values = [];
@@ -425,7 +432,7 @@ async function handleUpdateFollowup(request, env, leadId, followupId) {
 }
 
 async function handleDeleteFollowup(request, env, leadId, followupId) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   try {
     await ensureSchema(env);
     await env.DB.prepare('DELETE FROM lead_followups WHERE id = ? AND lead_id = ?').bind(followupId, leadId).run();
@@ -437,7 +444,7 @@ async function handleDeleteFollowup(request, env, leadId, followupId) {
 }
 
 async function handleDeleteLead(request, env, id) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   try {
     await ensureSchema(env);
     await env.DB.prepare('DELETE FROM lead_appointment_logs WHERE lead_id = ?').bind(id).run();
@@ -453,7 +460,7 @@ async function handleDeleteLead(request, env, id) {
 }
 
 async function handleUpdateLeadInfo(request, env, id) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   let body;
   try { body = await request.json(); } catch { return json({ error: 'Invalid JSON' }, 400); }
   const allowed = ['name', 'email', 'whatsapp', 'ic', 'address', 'total_estimate', 'status'];
@@ -475,7 +482,7 @@ async function handleUpdateLeadInfo(request, env, id) {
 }
 
 async function handleGetAppointments(request, env, leadId) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   try {
     await ensureSchema(env);
     const { results: appts } = await env.DB.prepare(
@@ -495,7 +502,7 @@ async function handleGetAppointments(request, env, leadId) {
 }
 
 async function handleCreateAppointment(request, env, leadId) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   let body;
   try { body = await request.json(); } catch { return json({ error: 'Invalid JSON' }, 400); }
   if (!body.appointment_at) return json({ error: 'appointment_at is required' }, 400);
@@ -517,7 +524,7 @@ async function handleCreateAppointment(request, env, leadId) {
 }
 
 async function handleUpdateAppointment(request, env, leadId, apptId) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   let body;
   try { body = await request.json(); } catch { return json({ error: 'Invalid JSON' }, 400); }
   try {
@@ -556,7 +563,7 @@ async function handleUpdateAppointment(request, env, leadId, apptId) {
 }
 
 async function handleDeleteAppointment(request, env, leadId, apptId) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   try {
     await ensureSchema(env);
     await env.DB.prepare('DELETE FROM lead_appointment_logs WHERE appointment_id = ? AND lead_id = ?').bind(apptId, leadId).run();
@@ -603,7 +610,7 @@ async function handleVisit(request, env) {
 }
 
 async function handleGetVisitors(request, env) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   try {
     await ensureSchema(env);
     const { results } = await env.DB.prepare(`
@@ -623,7 +630,7 @@ async function handleGetVisitors(request, env) {
 }
 
 async function handleAnalytics(request, env) {
-  if (!checkAuth(request)) return new Response('Unauthorized', { status: 401, headers: CORS });
+  if (!checkAuth(request, env)) return new Response('Unauthorized', { status: 401, headers: CORS });
   try {
     await ensureSchema(env);
 

@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
   <title>Lead Profile — MudahLG Admin</title>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css">
@@ -498,7 +499,7 @@
 
 <script src="https://cdn.jsdelivr.net/npm/flatpickr"></script>
 <script>
-var PASSWORD = 'P@ssw0rd123';
+var PASSWORD = sessionStorage.getItem('adminAuth') || '';
 var leadId = null, lead = null;
 
 /* ── Flatpickr instances ── */
@@ -536,7 +537,7 @@ function ico(name, w, sw) { return icon(P[name], w, sw); }
 
 /* ── INIT ── */
 function init() {
-  if (sessionStorage.getItem('adminAuth') !== PASSWORD) { window.location.href = '/admin/'; return; }
+  if (!PASSWORD) { window.location.href = '/admin/'; return; }
   leadId = parseInt(new URLSearchParams(window.location.search).get('id'));
   if (!leadId) { document.getElementById('loading-view').textContent = 'No lead ID.'; return; }
   document.addEventListener('keydown', function(e) { if (e.key === 'Escape') closeModal(); });
@@ -557,7 +558,7 @@ function jsonHead() { return { 'Authorization': 'Bearer ' + PASSWORD, 'Content-T
 
 function loadAll() {
   Promise.all([
-    fetch('/api/admin/leads/' + leadId, { headers: authHead() }).then(function(r){return r.json();}),
+    fetch('/api/admin/leads/' + leadId, { headers: authHead() }).then(function(r){ if (r.status === 401) logout(); return r.json();}),
     fetch('/api/admin/leads/' + leadId + '/notes', { headers: authHead() }).then(function(r){return r.json();}),
     fetch('/api/admin/leads/' + leadId + '/followups', { headers: authHead() }).then(function(r){return r.json();}),
     fetch('/api/admin/leads/' + leadId + '/appointments', { headers: authHead() }).then(function(r){return r.json();}),

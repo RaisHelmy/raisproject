@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
   <title>Admin — MudahLG</title>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script src="https://code.highcharts.com/highcharts.js"></script>
@@ -461,7 +462,7 @@
 </div><!-- end admin-view -->
 
 <script>
-  var PASSWORD = 'P@ssw0rd123';
+  var PASSWORD = sessionStorage.getItem('adminAuth') || '';
   var leads = [];
   var visitors = [];
   var visitorFilter = 'all';
@@ -483,7 +484,7 @@
 
   /* ── AUTH ── */
   function init() {
-    if (sessionStorage.getItem('adminAuth') === PASSWORD) showAdmin();
+    if (PASSWORD) showAdmin();
     document.getElementById('pw').addEventListener('keydown', function(e) {
       if (e.key === 'Enter') login();
     });
@@ -491,17 +492,22 @@
 
   function login() {
     var pw = document.getElementById('pw').value;
-    if (pw === PASSWORD) {
-      sessionStorage.setItem('adminAuth', pw);
-      document.getElementById('err-msg').style.display = 'none';
-      showAdmin();
-    } else {
-      document.getElementById('err-msg').style.display = 'block';
-    }
+    var err = document.getElementById('err-msg');
+    // The server checks the password; it is never stored in this page.
+    fetch('/api/admin/leads', { headers: { 'Authorization': 'Bearer ' + pw } })
+      .then(function(res) {
+        if (!res.ok) { err.style.display = 'block'; return; }
+        PASSWORD = pw;
+        sessionStorage.setItem('adminAuth', pw);
+        err.style.display = 'none';
+        showAdmin();
+      })
+      .catch(function() { err.style.display = 'block'; });
   }
 
   function logout() {
     sessionStorage.removeItem('adminAuth');
+    PASSWORD = '';
     document.getElementById('admin-view').style.display = 'none';
     document.getElementById('login-view').style.display = 'flex';
     document.getElementById('pw').value = '';
@@ -534,6 +540,7 @@
 
     fetch('/api/admin/leads', { headers: { 'Authorization': 'Bearer ' + PASSWORD } })
       .then(function(res) {
+        if (res.status === 401) logout();
         if (!res.ok) return res.text().then(function(b) { throw new Error('HTTP ' + res.status + ': ' + b); });
         return res.json();
       })

@@ -2,6 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="UTF-8" />
+<script src="/consent.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
@@ -1550,6 +1551,7 @@ function onIdTypeChange() {
 }
 
 var leadId = null;
+var leadToken = null;
 var leadSaving = false;
 
 function getCurrentProducts() {
@@ -1575,7 +1577,7 @@ function saveLead(products) {
     fetch('/api/order/' + leadId, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, email, whatsapp: wa, ic, address, products: prods })
+      body: JSON.stringify({ name, email, whatsapp: wa, ic, address, products: prods, edit_token: leadToken })
     }).catch(function() {});
   } else {
     if (leadSaving) return;
@@ -1586,7 +1588,7 @@ function saveLead(products) {
       body: JSON.stringify({ name, email, whatsapp: wa, ic, address, products: prods, total: '', ...meta })
     })
       .then(function(r) { return r.json(); })
-      .then(function(d) { if (d && d.id) leadId = d.id; })
+      .then(function(d) { if (d && d.id) { leadId = d.id; leadToken = d.edit_token; } })
       .catch(function() {})
       .finally(function() { leadSaving = false; });
   }
